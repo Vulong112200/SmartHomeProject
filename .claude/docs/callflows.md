@@ -33,7 +33,8 @@ Ghi chú: dialog/snackbar hiện qua `appNavigatorKey` (global) vì có thể ap
 
 **Đẩy trạng thái lên widget (app đang mở hoặc khởi động):**
 ```
-main.dart WidgetService.init()  hoặc  dashboard fetchDevices() thành công
+dashboard fetchDevices() thành công   (WidgetService.init() trong main() CHỈ đăng ký callback nền —
+                                       không refreshAll nữa, tránh đọc trạng thái 2 lần mỗi lần mở app)
   → WidgetService.refreshAll(): DeviceApi.fetchDevices → phân loại khe (p/c/f)
        → mỗi khe: DeviceApi.fetchStatus → nhãn trạng thái → HomeWidget.saveWidgetData
   → HomeWidget.updateWidget(qualifiedAndroidName: ...SmartHomeWidgetProvider)
@@ -193,13 +194,21 @@ Ghi chú: Render được UptimeRobot ping /health giữ thức; worker tại nh
 khoảng: end vẫn bắn độc lập. Restart tiến trình: quyết định chống trùng nằm trong DB → không
 gửi lặp. Lệnh của worker không phát /ws — app thấy qua watcher 15s/poll.
 
-## 4b. Khởi động app (warm-up server)
+## 4b. Khởi động app (cache-first, tải song song)
 
 ```
 dashboard_tab.dart _bootstrap() (initState)
-  → isWaking=true, hiện "Đang đánh thức máy chủ..." (thay vì treo im lặng)
-  → GET /health (timeout 35s) đánh thức Render free-tier đang ngủ
-  → isWaking=false → fetchDevices()
+  ├─ _restoreFromCache()  (song song)  StartupCache.loadDevices/loadScenes(profile.userId)
+  │     có cache & mạng chưa về → hiện NGAY danh sách lần trước (isLoading=false)
+  │     ⇒ thẻ dựng ngay và tự đọc trạng thái THẬT (trạng thái sống KHÔNG cache)
+  ├─ Timer 3s: mạng chưa về → isWaking=true → "Đang đánh thức máy chủ..."
+  │     (spinner khi chưa có gì; băng mỏng trên danh sách khi đang hiện cache)
+  └─ fetchDevices(initial: true)
+        (GET /api/devices [timeout 35s — sống qua cold start Render], GET /api/scenes).wait   # SONG SONG
+        → ok: _hasNetworkData=true (cache không ghi đè nữa), lưu StartupCache, setState
+        → lỗi: _handleOffline → băng đỏ, thử lại 5s (vẫn thấy danh sách cache)
+Không còn GET /health riêng: request tải thiết bị tự đánh thức server.
+Mọi request API lúc mở app dùng ApiHttp.client (http.Client dùng chung, keep-alive) — không bắt tay TLS lại mỗi lần.
 ```
 
 ## 4c. Sắp xếp thứ tự thiết bị (kéo-thả, đồng bộ theo tài khoản)
@@ -332,15 +341,21 @@ main()
                                              # sẽ nháy màn đăng nhập ở cold start
   runApp → AuthGate
 
-AuthGate._bootstrap()
+AuthGate._bootstrap()   (đang chạy dở thì dùng chung _inFlight — không 2 lần /api/me đua nhau)
+  listener onAuthChange CHỈ phản ứng signedIn/signedOut — stream là REPLAY: trước đây
+    initialSession + tokenRefreshed làm mỗi lần mở app gọi /api/me 2-3 lần + dựng lại MainScreen
   !authEnabled                  → ready(HouseholdProfile.openHouse)   # chạy như cũ
   chưa đăng nhập & không app-token → signedOut → LoginScreen
   ngược lại:
+    chưa ở app & StartupCache.loadProfile(currentUserId: user?.id) có (cùng user, status active)
+        → ready(hồ sơ cache) NGAY, /api/me chạy nền
+    không cache → loading
     GET /api/me
-      200 + status active   → ready(profile) → MainScreen  (+ refreshAppToken nền)
+      200 + status active   → ready(profile) (+ refreshAppToken, saveProfile nền) → MainScreen.didUpdateWidget
       200 + pending/blocked → pending        → PendingScreen
-      401                   → handleUnauthorized() → signedOut
-      lỗi mạng / 5xx        → offline        → OfflineScreen   # KHÔNG đăng xuất
+      401                   → handleUnauthorized() (xóa app-token + StartupCache) → signedOut
+      lỗi mạng / 5xx        → đã vào app bằng cache: Ở LẠI (Dashboard có băng đỏ)
+                              chưa vào app: offline → OfflineScreen   # KHÔNG đăng xuất
 
 LoginScreen.signIn()
   Supabase signInWithPassword

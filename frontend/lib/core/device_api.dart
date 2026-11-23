@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
+import 'api_http.dart';
 import 'auth_service.dart';
 import 'config.dart';
 
@@ -43,7 +44,7 @@ class DeviceApi {
       // fresh=true -> bỏ qua cache backend (dùng sau lệnh điều khiển để bắt kịp
       // trạng thái mới nhất từ cloud, tránh đọc trúng bản cache cũ).
       final q = fresh ? '?fresh=1' : '';
-      final res = await http
+      final res = await ApiHttp.client
           .get(Uri.parse('$baseUrl/api/devices/$brand/$deviceId/status$q'),
               headers: await _headers())
           .timeout(_timeout);
@@ -65,11 +66,12 @@ class DeviceApi {
   }
 
   /// Lấy danh sách thiết bị từ backend. Trả về list map hoặc null nếu lỗi.
-  static Future<List<Map<String, dynamic>>?> fetchDevices() async {
+  /// [timeout] dài hơn cho lần tải đầu lúc mở app (Render cold start 30-50s).
+  static Future<List<Map<String, dynamic>>?> fetchDevices({Duration timeout = _timeout}) async {
     try {
-      final res = await http
+      final res = await ApiHttp.client
           .get(Uri.parse('$baseUrl/api/devices'), headers: await _headers())
-          .timeout(_timeout);
+          .timeout(timeout);
       _check401(res);
       if (res.statusCode == 200) {
         final body = json.decode(utf8.decode(res.bodyBytes));
@@ -101,7 +103,7 @@ class DeviceApi {
   /// `via` = nơi bấm ('app' | 'widget' | 'shortcut') — backend ghi vào Lịch sử.
   static Future<bool> sendAction(String brand, String deviceId, String action, {String via = 'app'}) async {
     try {
-      final res = await http
+      final res = await ApiHttp.client
           .get(Uri.parse('$baseUrl/api/test-control/$brand/$deviceId?action=$action&via=$via'),
               headers: await _headers())
           .timeout(_timeout);
@@ -116,7 +118,7 @@ class DeviceApi {
   /// cho cửa; số phần cho máy cho ăn).
   static Future<bool> sendMode(String brand, String deviceId, String mode, {String via = 'app'}) async {
     try {
-      final res = await http
+      final res = await ApiHttp.client
           .get(Uri.parse('$baseUrl/api/test-control/$brand/$deviceId/mode?mode=$mode&via=$via'),
               headers: await _headers())
           .timeout(_timeout);

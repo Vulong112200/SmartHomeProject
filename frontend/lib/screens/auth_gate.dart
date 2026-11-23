@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/auth_service.dart';
 import '../core/config.dart';
+import '../core/startup_cache.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
 import 'pending_screen.dart';
@@ -41,9 +42,17 @@ class _AuthGateState extends State<AuthGate> {
     super.initState();
 
     if (AppConfig.authEnabled) {
-      _authSub = AuthService.onAuthChange.listen((_) {
-        if (mounted) _bootstrap();
-      });
+      // CHỈ sự kiện đổi NGƯỜI đăng nhập. Stream này phát lại (replay) mọi sự
+      // kiện cũ cho người nghe mới: trước đây `initialSession` + `tokenRefreshed`
+      // (mở app sau >1 giờ) làm mỗi lần mở app gọi /api/me 2-3 lần, mỗi lần
+      // quay về màn loading và dựng lại cả MainScreen — kể cả lần tự refresh
+      // token mỗi giờ khi app đang mở.
+      _authSub = AuthService.onAuthChange.listen((state) {
+        final e = state.event;
+        if (e == AuthChangeEvent.signedIn || e == AuthChangeEvent.signedOut) {
+          if (mounted) _bootstrap();
+        }
+      }, onError: (_) {}); // refresh lỗi mạng: không phải đăng xuất
       // 401 từ bất kỳ API nào -> quay về màn đăng nhập.
       AuthService.onUnauthorized = () {
         if (mounted) setState(() => _state = _GateState.signedOut);
@@ -60,7 +69,13 @@ class _AuthGateState extends State<AuthGate> {
     super.dispose();
   }
 
-  Future<void> _bootstrap() async {
+  /// Đang chạy dở thì dùng chung — tránh 2 lần /api/me song song đua nhau
+  /// ghi trạng thái (vd. initState + sự kiện đăng nhập cùng lúc).
+  Future<void>? _inFlight;
+
+  Future<void> _bootstrap() => _inFlight ??= _run().whenComplete(() => _inFlight = null);
+
+  Future<void> _run() async {
     // Chưa cấu hình Supabase: app chạy y như trước khi có đăng nhập, khớp với
     // backend đang để xác thực TẮT. Không có nhánh này thì một bản build thiếu
     // khóa sẽ kẹt ở màn login vĩnh viễn — không ai vào được nhà mình.
@@ -74,11 +89,29 @@ class _AuthGateState extends State<AuthGate> {
       return;
     }
 
-    if (mounted) setState(() => _state = _GateState.loading);
-
     if (!AuthService.isLoggedIn && await AuthService.readAppToken() == null) {
       if (mounted) setState(() => _state = _GateState.signedOut);
       return;
+    }
+    if (!mounted) return;
+
+    // Đang ở trong app (làm mới ngầm) hoặc vào NGAY bằng hồ sơ lần trước rồi
+    // xác minh /api/me ở nền — không bắt người dùng nhìn màn loading chờ mạng.
+    // Cache chỉ để hiển thị sớm: mọi lệnh vẫn qua backend kiểm quyền, và kết
+    // quả /api/me ngay sau đó quyết định (401 → đăng xuất, hết active → chờ).
+    var inApp = _state == _GateState.ready;
+    if (!inApp) {
+      final cached = await StartupCache.loadProfile(currentUserId: AuthService.user?.id);
+      if (!mounted) return;
+      if (cached != null) {
+        inApp = true;
+        setState(() {
+          _profile = cached;
+          _state = _GateState.ready;
+        });
+      } else {
+        setState(() => _state = _GateState.loading);
+      }
     }
 
     final me = await fetchMe();
@@ -90,6 +123,7 @@ class _AuthGateState extends State<AuthGate> {
         // Làm mới app-token mỗi lần vào app: Home Widget và shortcut đọc nó ở
         // isolate nền, nơi không có cách nào tự xin token.
         unawaited(AuthService.refreshAppToken());
+        unawaited(StartupCache.saveProfile(profile));
         setState(() {
           _profile = profile;
           _state = profile.isActive ? _GateState.ready : _GateState.pending;
@@ -99,7 +133,9 @@ class _AuthGateState extends State<AuthGate> {
         if (mounted) setState(() => _state = _GateState.signedOut);
       case MeResult.offline:
       case MeResult.serverError:
-        setState(() => _state = _GateState.offline);
+        // Đã vào app bằng cache: ở lại — Dashboard tự hiện băng "Mất kết nối"
+        // và chặn điều khiển. Chưa có gì để hiện thì ra màn mất mạng như cũ.
+        if (!inApp) setState(() => _state = _GateState.offline);
     }
   }
 

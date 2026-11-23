@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
+import 'api_http.dart';
 import 'auth_service.dart';
 import 'config.dart';
 
@@ -211,19 +212,31 @@ class SceneApi {
   }
 
   static Future<List<Scene>?> fetchScenes() async {
+    final raw = await fetchScenesJson();
+    if (raw == null) return null;
     try {
-      final res = await http.get(Uri.parse(_base), headers: await _headers()).timeout(AppConfig.apiTimeout);
-      if (res.statusCode == 401) AuthService.handleUnauthorized();
-      if (res.statusCode != 200) return null;
-      final body = json.decode(utf8.decode(res.bodyBytes));
-      if (body['status'] != 'success') return null;
-      return ((body['data'] as List?) ?? [])
-          .map((e) => Scene.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList();
+      return parseScenes(raw);
     } catch (_) {
       return null;
     }
   }
+
+  /// JSON thô của `GET /api/scenes` (để Dashboard lưu cache khởi động).
+  static Future<List<Map<String, dynamic>>?> fetchScenesJson() async {
+    try {
+      final res = await ApiHttp.client.get(Uri.parse(_base), headers: await _headers()).timeout(AppConfig.apiTimeout);
+      if (res.statusCode == 401) AuthService.handleUnauthorized();
+      if (res.statusCode != 200) return null;
+      final body = json.decode(utf8.decode(res.bodyBytes));
+      if (body['status'] != 'success') return null;
+      return ((body['data'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// JSON thô → [Scene]. Ném lỗi nếu dữ liệu hỏng (caller tự bắt).
+  static List<Scene> parseScenes(List<Map<String, dynamic>> raw) => raw.map(Scene.fromJson).toList();
 
   /// Tạo ([id] null) hoặc sửa kịch bản. Trả lỗi tiếng Việt hoặc null nếu thành công.
   /// Luôn gửi `conditions`, `else_actions`, `auto_*` (kể cả rỗng/tắt) để sửa kịch
@@ -249,14 +262,14 @@ class SceneApi {
       'auto_interval_min': autoIntervalMin,
     });
     final (_, err) = await _send(() => id == null
-        ? http.post(Uri.parse(_base), headers: headers, body: body)
-        : http.patch(Uri.parse('$_base/$id'), headers: headers, body: body));
+        ? ApiHttp.client.post(Uri.parse(_base), headers: headers, body: body)
+        : ApiHttp.client.patch(Uri.parse('$_base/$id'), headers: headers, body: body));
     return err;
   }
 
   static Future<String?> delete(int id) async {
     final headers = await _headers();
-    final (_, err) = await _send(() => http.delete(Uri.parse('$_base/$id'), headers: headers));
+    final (_, err) = await _send(() => ApiHttp.client.delete(Uri.parse('$_base/$id'), headers: headers));
     return err;
   }
 
@@ -265,7 +278,7 @@ class SceneApi {
     final headers = await _headers();
     // "skipped" = điều kiện không đạt: không phải lỗi, không lệnh nào được gửi.
     final (body, err) = await _send(
-      () => http.post(Uri.parse('$_base/$id/run'), headers: headers),
+      () => ApiHttp.client.post(Uri.parse('$_base/$id/run'), headers: headers),
       timeout: const Duration(seconds: 40), // đọc điều kiện + nhiều lệnh IoT tuần tự
       okStatuses: const {'success', 'skipped'},
     );

@@ -126,6 +126,9 @@ frontend/
 │   │   ├── household_api.dart      # Zone/Member model + CRUD khu vực, duyệt/đổi vai/cấp khu, gán thiết bị vào khu
 │   │   ├── auth_service.dart       # accessToken() Supabase → fallback app-token (isolate nền), headers() ném
 │   │   │                           # NotAuthenticatedException, handleUnauthorized(); HouseholdProfile + fetchMe()
+│   │   ├── api_http.dart           # ApiHttp.client: http.Client DÙNG CHUNG (keep-alive) cho fetchMe/DeviceApi/SceneApi — test thay MockClient
+│   │   ├── startup_cache.dart      # StartupCache: hồ sơ/thiết bị/kịch bản lần trước (SharedPreferences, kèm user_id) để mở app hiện ngay;
+│   │   │                           # KHÔNG cache trạng thái sống; clear() khi signOut/handleUnauthorized
 │   │   ├── device_api.dart         # HTTP client: fetchDevices / fetchStatus (+ fetchStatusStamped kèm read_at_ms) / sendMode / sendAction (+ via) + PurifierCycle
 │   │   ├── floor_plan.dart         # FloorPlan/PlanRoom/PlanDoor/DevicePlacement (bất biến, mét) + thao tác sửa (kéo/hút/kẹp) + PlanGeometry (mét↔px, 1 tỷ lệ chung) + FloorPlanApi (GET/PUT /api/floor-plan)
 │   │   ├── device_status.dart      # Diễn giải /status: describeDeviceStatus (active/idle/moving/offline/unknown + nhãn), currentActionKey, statusConfirms, needsPolling, AirQuality/airQualityOf (PM2.5 — nơi duy nhất)

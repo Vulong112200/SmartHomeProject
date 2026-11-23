@@ -1,7 +1,7 @@
 import 'dart:async'; // Bắt buộc để dùng Timer
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'package:http/http.dart' as http;
 import '../theme/app_colors.dart';
 import '../core/auth_service.dart';
 import '../core/avatar.dart';
@@ -15,6 +15,7 @@ import '../core/device_type.dart';
 import '../core/household_api.dart';
 import '../core/realtime_service.dart';
 import '../core/scene_api.dart';
+import '../core/startup_cache.dart';
 import '../core/zone_groups.dart';
 import 'scene_editor_screen.dart';
 import '../core/shortcut_service.dart';
@@ -57,6 +58,9 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
   bool isOffline = false; // Cờ theo dõi trạng thái mạng
   bool isWaking = false;  // Đang đánh thức server (Render free-tier ngủ -> cold start)
   Timer? _retryTimer;     // Bộ đếm giờ tự thử lại
+  Timer? _wakeTimer;      // Lần tải đầu quá 3s -> hiện "Đang đánh thức máy chủ..."
+  // Đã có dữ liệu THẬT từ mạng -> bản cache (đọc song song) không được ghi đè.
+  bool _hasNetworkData = false;
   bool _appActive = true; // App đang ở foreground? (pause poll khi vào nền)
   List<Scene> _scenes = [];
   final Set<int> _runningScenes = {};
@@ -70,7 +74,6 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
   // Thứ tự của tài khoản theo hiểu biết hiện tại: lúc đầu = server (/api/me),
   // sau mỗi lần kéo-thả = bản vừa kéo (đã/đang được gửi lên).
   late List<String> _accountOrder = widget.profile.sortOrder;
-  bool _orderRestored = false;
 
   @override
   void initState() {
@@ -101,6 +104,19 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
     super.didUpdateWidget(oldWidget);
     // Chuyển sang tab khác -> gửi ngay thứ tự đang chờ.
     if (oldWidget.isVisible && !widget.isVisible) _orderSync?.flush();
+    // AuthGate vào app bằng hồ sơ CACHE rồi nhận /api/me mới ở nền: thứ tự
+    // của tài khoản có thể đã đổi (sắp trên điện thoại khác). Đang có bản
+    // kéo-thả chờ gửi thì giữ bản đó — ý định mới nhất của người dùng.
+    final sync = _orderSync;
+    if (sync != null &&
+        !sync.hasPending &&
+        !identical(oldWidget.profile, widget.profile) &&
+        !listEquals(oldWidget.profile.sortOrder, widget.profile.sortOrder)) {
+      _accountOrder = widget.profile.sortOrder;
+      if (devices.isNotEmpty) {
+        setState(() => devices = DeviceOrder.apply(List<dynamic>.from(devices), _accountOrder));
+      }
+    }
   }
 
   /// Thứ tự dùng để sắp danh sách vừa tải.
@@ -109,25 +125,30 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
   Future<List<String>> _resolveOrder() async {
     final sync = _orderSync;
     if (sync == null) return DeviceOrder.load(); // chế độ cục bộ như trước
-    if (!_orderRestored) {
-      _orderRestored = true;
-      try {
-        await sync.restore();
-        if (sync.hasPending) {
-          sync.flush(); // bản sót từ phiên trước (app bị tắt trước khi gửi)
-        } else if (_accountOrder.isEmpty) {
-          final legacy = await DeviceOrder.load();
-          if (legacy.isNotEmpty) {
-            _accountOrder = legacy;
-            sync.schedule(legacy); // đẩy thứ tự đang có trên máy này lên tài khoản
-          }
-        }
-        await DeviceOrder.clearLegacy();
-      } catch (_) {
-        // SharedPreferences lỗi: vẫn dùng thứ tự tài khoản.
-      }
-    }
+    // Dùng chung 1 Future: lúc mở app, bản cache và bản mạng gọi song song —
+    // lần gọi thứ hai cũng phải CHỜ khôi phục xong, không đọc thứ tự dở dang.
+    await (_orderRestore ??= _restoreOrderOnce(sync));
     return sync.pending ?? _accountOrder;
+  }
+
+  Future<void>? _orderRestore;
+
+  Future<void> _restoreOrderOnce(DeviceOrderSync sync) async {
+    try {
+      await sync.restore();
+      if (sync.hasPending) {
+        sync.flush(); // bản sót từ phiên trước (app bị tắt trước khi gửi)
+      } else if (_accountOrder.isEmpty) {
+        final legacy = await DeviceOrder.load();
+        if (legacy.isNotEmpty) {
+          _accountOrder = legacy;
+          sync.schedule(legacy); // đẩy thứ tự đang có trên máy này lên tài khoản
+        }
+      }
+      await DeviceOrder.clearLegacy();
+    } catch (_) {
+      // SharedPreferences lỗi: vẫn dùng thứ tự tài khoản.
+    }
   }
 
   /// Kéo xuống để tải lại: lấy thêm thứ tự mới nhất của tài khoản (có thể vừa
@@ -143,18 +164,40 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
     await fetchDevices();
   }
 
-  // Đánh thức server trước (Render free-tier ngủ sau ~15 phút, cold start 30-50s),
-  // hiển thị trạng thái "đang đánh thức" thay vì treo im lặng, rồi mới tải thiết bị.
+  // Mở app: hiện NGAY danh sách lần trước (cache) và tải bản mới SONG SONG.
+  // Trước đây: chờ /health rồi /api/devices rồi /api/scenes, nối tiếp nhau.
+  // Không ping /health riêng nữa: chính request tải thiết bị cũng đánh thức
+  // server (Render free-tier ngủ, cold start 30-50s) — lần đầu dùng timeout dài
+  // như /health cũ, và quá 3s chưa xong thì báo "Đang đánh thức máy chủ...".
   Future<void> _bootstrap() async {
-    setState(() => isWaking = true);
+    _wakeTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && !_hasNetworkData && !isOffline) setState(() => isWaking = true);
+    });
+    unawaited(_restoreFromCache());
+    await fetchDevices(initial: true);
+    _wakeTimer?.cancel();
+    if (mounted && isWaking) setState(() => isWaking = false);
+  }
+
+  /// Danh sách thiết bị + kịch bản lần trước. CHỈ danh sách — trạng thái sống
+  /// thẻ tự đọc thật như cũ. Lỗi/hỏng/không có thì bỏ qua, chờ mạng như trước.
+  Future<void> _restoreFromCache() async {
+    final uid = widget.profile.userId;
+    final cachedDevices = await StartupCache.loadDevices(uid);
+    if (cachedDevices == null || cachedDevices.isEmpty || !mounted || _hasNetworkData) return;
+    final cachedScenes = await StartupCache.loadScenes(uid);
+    final order = await _resolveOrder();
+    List<Scene>? scenes;
     try {
-      await http.get(Uri.parse('$baseUrl/health')).timeout(AppConfig.healthTimeout);
-    } catch (_) {
-      // Bỏ qua: nếu thất bại, fetchDevices bên dưới sẽ xử lý offline.
-    }
-    if (!mounted) return;
-    setState(() => isWaking = false);
-    fetchDevices();
+      if (cachedScenes != null) scenes = SceneApi.parseScenes(cachedScenes);
+    } catch (_) {}
+    if (!mounted || _hasNetworkData) return;
+    setState(() {
+      _zoneOrder = <String>{for (final d in cachedDevices) zoneKeyOf(d)}.toList();
+      devices = DeviceOrder.apply(List<dynamic>.from(cachedDevices), order);
+      if (scenes != null) _scenes = scenes;
+      isLoading = false;
+    });
   }
 
   /// Tên chào. Ưu tiên tên hiển thị, rồi phần trước @ của email; chưa đăng
@@ -287,6 +330,7 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _retryTimer?.cancel(); // Tắt timer khi thoát màn hình
+    _wakeTimer?.cancel();
     // Gửi nốt thứ tự đang chờ; gửi không được thì bản chờ vẫn nằm trong
     // SharedPreferences, lần mở app sau gửi tiếp.
     _orderSync?.flush();
@@ -303,12 +347,17 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
   }
 
   // 1. HÀM LẤY DỮ LIỆU ĐƯỢC NÂNG CẤP (Có Timeout và Auto-Retry)
-  Future<void> fetchDevices() async {
+  /// [initial] = lần tải lúc mở app: timeout dài để sống qua cold start Render.
+  Future<void> fetchDevices({bool initial = false}) async {
     try {
       // Đi qua DeviceApi để CÓ header xác thực. Trước đây chỗ này gọi http.get
       // thẳng nên là call site duy nhất thiếu token — bật xác thực lên là
       // dashboard trống trơn trong khi mọi thứ khác vẫn chạy.
-      final data = await DeviceApi.fetchDevices();
+      // Thiết bị + kịch bản tải SONG SONG (trước đây nối tiếp).
+      final (data, scenesRaw) = await (
+        DeviceApi.fetchDevices(timeout: initial ? AppConfig.healthTimeout : AppConfig.apiTimeout),
+        SceneApi.fetchScenesJson(),
+      ).wait;
       if (data == null) {
         _handleOffline();
         return;
@@ -316,9 +365,17 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
       // Sắp theo thứ tự người dùng đã kéo-thả (theo tài khoản); thiết bị mới
       // xuống cuối, thiết bị đã xóa / mất quyền tự rơi khỏi danh sách.
       final order = await _resolveOrder();
-      // Kịch bản tải kèm; lỗi thì giữ danh sách cũ (không làm hỏng màn hình chính).
-      final scenes = await SceneApi.fetchScenes();
+      // Kịch bản lỗi thì giữ danh sách cũ (không làm hỏng màn hình chính).
+      List<Scene>? scenes;
+      try {
+        if (scenesRaw != null) scenes = SceneApi.parseScenes(scenesRaw);
+      } catch (_) {}
       if (!mounted) return;
+      // Lưu cho lần mở app sau (chụp NGAY, trước khi thẻ sửa is_active).
+      final uid = widget.profile.userId;
+      unawaited(StartupCache.saveDevices(uid, data));
+      if (scenesRaw != null && scenes != null) unawaited(StartupCache.saveScenes(uid, scenesRaw));
+      _hasNetworkData = true;
       setState(() {
         _zoneOrder = <String>{for (final d in data) zoneKeyOf(d)}.toList();
         devices = DeviceOrder.apply(List<dynamic>.from(data), order);
@@ -345,6 +402,7 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
     setState(() {
       isLoading = false;
       isOffline = true;
+      isWaking = false; // băng đỏ "Mất kết nối" thay cho "Đang đánh thức"
     });
 
     _retryTimer?.cancel();
@@ -570,6 +628,27 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
                 ],
               ),
             ).animate().fade().slideY(),
+
+          // Đang hiện danh sách lần trước (cache) mà máy chủ chưa trả lời > 3s.
+          if (isWaking && !isOffline && devices.isNotEmpty)
+            Container(
+              width: double.infinity,
+              color: context.palette.surface,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(color: context.palette.primary, strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 8),
+                  Text("Đang đánh thức máy chủ...",
+                      style: TextStyle(color: context.palette.textSub, fontSize: 12)),
+                ],
+              ),
+            ),
 
           Expanded(
             child: isLoading && devices.isEmpty

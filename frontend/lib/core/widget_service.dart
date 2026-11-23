@@ -20,10 +20,13 @@ Future<void> widgetBackgroundCallback(Uri? uri) async {
 /// - Đẩy trạng thái sống của thiết bị lên widget.
 /// - Xử lý nút bấm trên widget (chạy nền) rồi cập nhật lại.
 class WidgetService {
-  /// Gọi 1 lần trong main(): đăng ký callback nền + nạp dữ liệu lần đầu.
+  /// Gọi 1 lần trong main(): đăng ký callback nền.
+  ///
+  /// KHÔNG nạp dữ liệu ở đây: Dashboard gọi [refreshAll] ngay sau khi tải được
+  /// danh sách thiết bị. Trước đây gọi cả hai ⇒ mỗi lần mở app đọc trạng thái
+  /// mọi thiết bị 2 lần, tranh băng thông/máy chủ với chính Dashboard.
   static Future<void> init() async {
     await HomeWidget.registerInteractivityCallback(widgetBackgroundCallback);
-    await refreshAll();
   }
 
   /// Lấy toàn bộ thiết bị + trạng thái, đẩy lên widget rồi yêu cầu vẽ lại.

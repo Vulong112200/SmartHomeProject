@@ -102,6 +102,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   @override
+  void didUpdateWidget(covariant MainScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // AuthGate vào app ngay bằng hồ sơ CACHE rồi làm mới /api/me ở nền ⇒ hồ
+    // sơ mới (vai, khu, tên, thứ tự) phải chảy xuống các tab.
+    if (!identical(widget.profile, oldWidget.profile)) _profile = widget.profile;
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // App vào nền ⇒ đóng /ws (máy chủ ngừng đọc thiết bị khi không ai nghe);
     // quay lại ⇒ nối ngay, các thẻ tự đồng bộ lại. `inactive` (kéo thanh thông

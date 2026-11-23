@@ -41,6 +41,7 @@ Nâng cấp cái đang có — KHÔNG dựng lại, KHÔNG tạo hệ thống so
 | Trợ lý giọng nói (AI + local parse) | ✅ | `main.py` `/api/ai/parse`, `services/ai_parser.py`, `services/local_parser.py`, `screens/ai_assistant_tab.dart` |
 | Giọng nói TẠO lịch hẹn (NL → schedule) | ✅ | `services/vn_time_parser.py` (parse giờ tiếng Việt), `local_parser.py` (intent schedule), `main.py` `_create_schedule_from_intent` |
 | Dashboard điều khiển | ✅ | `screens/dashboard_tab.dart` |
+| Mở app nhanh (cache-first hồ sơ/thiết bị/kịch bản + tải song song + HTTP keep-alive) | ✅ code xong, chưa phát hành APK | `core/startup_cache.dart`, `core/api_http.dart`, `screens/auth_gate.dart`, `dashboard_tab._bootstrap` |
 | Sắp xếp thứ tự thiết bị (kéo-thả, **đồng bộ theo tài khoản**) | ✅ | `screens/dashboard_tab.dart` (`SliverReorderableList`), `core/device_order.dart` (`DeviceOrderSync` debounce 2s → `PATCH /api/me`), `members.sort_order`, `household.device_order_of/sanitize_device_order` |
 | Home-screen Shortcut (icon xử lý nhanh) | ✅ | `core/shortcut_service.dart`, `core/shortcut_handler.dart`, `MainActivity.kt`, `res/drawable/ic_*` |
 | Home Screen Widget (trạng thái sống + điều khiển nền) | ✅ | `core/widget_service.dart`, `SmartHomeWidgetProvider.kt`, `res/layout/smart_home_widget.xml`, package `home_widget` |
@@ -140,7 +141,8 @@ Tất cả kế thừa `base_connector.py`; đăng ký qua `connector_manager.py
 - `backend/app/services/vn_time_parser.py` — parse giờ tiếng Việt ("16 giờ 30", "4 giờ chiều", "từ X đến Y", "mai", "mỗi ngày") cho lệnh hẹn giờ bằng giọng nói; `resolve_target_days` quy đổi sang days/one_shot.
 - `frontend/lib/core/config.dart` — nơi DUY NHẤT khai báo baseUrl/wsUrl/timeout + khóa Supabase (`--dart-define`); `authEnabled` false khi chưa có khóa ⇒ app bỏ qua đăng nhập.
 - `frontend/lib/core/auth_service.dart` — `accessToken()` (Supabase → fallback **app-token**), `headers()` ném lỗi rõ thay vì im lặng bỏ header, `handleUnauthorized()`; `HouseholdProfile` + `fetchMe()`.
-- `frontend/lib/screens/auth_gate.dart` — 5 trạng thái `loading|signedOut|pending|offline|ready`, quyết định hiện màn nào.
+- `frontend/lib/screens/auth_gate.dart` — 5 trạng thái `loading|signedOut|pending|offline|ready`, quyết định hiện màn nào. Có hồ sơ cache (`StartupCache`) ⇒ vào app NGAY, `/api/me` xác minh ở nền. Listener auth CHỈ nghe `signedIn`/`signedOut` (stream replay — nghe mọi sự kiện là gọi /api/me 2-3 lần mỗi lần mở app + dựng lại MainScreen mỗi giờ khi token refresh).
+- `frontend/lib/core/startup_cache.dart` — cache khởi động (hồ sơ, danh sách thiết bị, kịch bản; kèm `user_id`). ⚠️ KHÔNG cache trạng thái sống (cửa "đóng" giả là nguy hiểm). `clear()` ở `signOut`/`handleUnauthorized`. `core/api_http.dart` — `http.Client` dùng chung (keep-alive) thay `http.get` top-level ở đường mở app.
 - `frontend/lib/screens/admin_screen.dart` — 2 tab quản trị (Thành viên: pending ghim đầu, đổi vai/trạng thái/tick khu; Khu vực: CRUD + gán thiết bị, pseudo-zone "Chưa phân khu" ghim cuối).
 - `frontend/lib/core/household_api.dart` — client `/api/zones`, `/api/members`, `PATCH /api/devices/{id}`; `Zone`/`Member` model.
 - `frontend/lib/core/shortcut_handler.dart` — điều phối hành vi shortcut + `ShortcutIcons` (map trạng thái → tên drawable).

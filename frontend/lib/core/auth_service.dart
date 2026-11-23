@@ -1,10 +1,11 @@
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'api_http.dart';
 import 'config.dart';
+import 'startup_cache.dart';
 
 /// Ném ra khi không lấy được token — để caller phân biệt "chưa đăng nhập" với
 /// "mất mạng". Trước đây header bị bỏ im lặng khi token null, server trả 401,
@@ -106,6 +107,7 @@ class AuthService {
   /// không phải đăng xuất.
   static Future<void> handleUnauthorized() async {
     await clearAppToken();
+    await StartupCache.clear();
     try {
       if (_supabaseReady) await _client.auth.signOut();
     } catch (_) {}
@@ -138,7 +140,7 @@ class AuthService {
     try {
       final token = await accessToken();
       if (token == null) return false;
-      final res = await http
+      final res = await ApiHttp.client
           .post(
             Uri.parse('${AppConfig.baseUrl}/api/auth/app-token'),
             headers: {'Authorization': 'Bearer $token'},
@@ -204,6 +206,7 @@ class AuthService {
 
   static Future<void> signOut() async {
     await clearAppToken();
+    await StartupCache.clear();
     await _client.auth.signOut();
   }
 }
@@ -296,6 +299,21 @@ class HouseholdProfile {
             : const [],
       );
 
+  /// Đối xứng [HouseholdProfile.fromJson] — dùng cho cache khởi động.
+  Map<String, dynamic> toJson() => {
+        'user_id': userId,
+        'email': email,
+        'display_name': displayName,
+        'avatar_color': avatarColor,
+        'role': role,
+        'status': status,
+        'can_admin': canAdmin,
+        'can_schedule': canSchedule,
+        'zone_ids': zoneIds,
+        'zones': zones,
+        'sort_order': sortOrder,
+      };
+
   /// Hồ sơ giả khi backend đang chạy với xác thực TẮT (chưa cấu hình Supabase).
   /// Giữ app dùng được y như trước trong lúc chuyển tiếp.
   static const HouseholdProfile openHouse = HouseholdProfile(
@@ -325,7 +343,7 @@ class MeResponse {
 Future<MeResponse> fetchMe() async {
   try {
     final token = await AuthService.accessToken();
-    final res = await http.get(
+    final res = await ApiHttp.client.get(
       Uri.parse('${AppConfig.baseUrl}/api/me'),
       headers: {if (token != null) 'Authorization': 'Bearer $token'},
     ).timeout(AppConfig.apiTimeout);
