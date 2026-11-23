@@ -117,9 +117,24 @@ create table if not exists public.scenes (
     sort_order integer not null default 0,
     actions    text not null default '[]',
     created_by text,
-    conditions text
+    conditions text,
+    else_actions       text,
+    auto_enabled       boolean not null default false,
+    auto_interval_min  integer,
+    auto_next_check_ms bigint,
+    auto_state         text,
+    auto_last_run_ms   bigint,
+    auto_last_detail   text
 );
 alter table public.scenes add column if not exists conditions text;
+-- Nhánh NGƯỢC LẠI + kịch bản TỰ ĐỘNG (services/scene_automation.py).
+alter table public.scenes add column if not exists else_actions text;
+alter table public.scenes add column if not exists auto_enabled boolean not null default false;
+alter table public.scenes add column if not exists auto_interval_min integer;
+alter table public.scenes add column if not exists auto_next_check_ms bigint;
+alter table public.scenes add column if not exists auto_state text;
+alter table public.scenes add column if not exists auto_last_run_ms bigint;
+alter table public.scenes add column if not exists auto_last_detail text;
 
 -- ---------------------------------------------------------------------
 -- floor_plans — sơ đồ mặt bằng 2D (1 hàng duy nhất, id = 1)

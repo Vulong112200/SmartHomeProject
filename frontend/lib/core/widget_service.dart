@@ -1,6 +1,7 @@
 import 'package:home_widget/home_widget.dart';
 
 import 'device_api.dart';
+import 'device_status.dart';
 import 'device_type.dart';
 import 'shortcut_service.dart';
 
@@ -94,9 +95,12 @@ class WidgetService {
     final s = await DeviceApi.fetchStatus(brand, id);
     final idx = PurifierCycle.indexFromStatus(s);
     final on = s != null && '${s['status']}'.toUpperCase() == 'ON';
-    final label = s == null
+    final base = s == null
         ? 'Không rõ'
         : (on ? 'Đang chạy: ${PurifierCycle.steps[idx].label}' : 'Đã tắt');
+    // Chỉ nối thêm TEXT — layout native của widget không đổi.
+    final air = airQualityOf(s);
+    final label = air == null ? base : '$base • PM2.5 ${air.pm25}';
     await _saveSlot('p', name, label, ShortcutType.purifierCycle, brand, id);
   }
 

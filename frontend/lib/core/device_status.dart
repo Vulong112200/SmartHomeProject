@@ -115,6 +115,32 @@ bool statusConfirms(DeviceType type, DeviceActionOption option, Map<String, dyna
   return currentActionKey(type, s) == option.key;
 }
 
+/// Chất lượng không khí đọc từ cảm biến của máy lọc (VeSync Core 300S...):
+/// `pm25` (µg/m³) + `air_quality` (mức 1 rất tốt … 4 kém, do CHÍNH máy xếp —
+/// khớp app VeSync). Backend cũ / máy không cảm biến -> null.
+class AirQuality {
+  final int pm25;
+  final int level; // 1..4
+  const AirQuality(this.pm25, this.level);
+
+  static const _labels = {1: 'Rất tốt', 2: 'Tốt', 3: 'Trung bình', 4: 'Kém'};
+
+  String get label => _labels[level] ?? 'Không rõ';
+}
+
+/// Nơi DUY NHẤT đọc PM2.5 từ trạng thái (Dashboard, Sơ đồ, Home Widget).
+AirQuality? airQualityOf(Map<String, dynamic>? s) {
+  if (s == null || _isOffline(s)) return null;
+  final pm = s['pm25'];
+  if (pm is! num) return null;
+  final raw = s['air_quality'];
+  // Máy không báo mức thì tự xếp theo ngưỡng PM2.5 phổ biến.
+  final level = (raw is num && raw >= 1 && raw <= 4)
+      ? raw.toInt()
+      : (pm <= 12 ? 1 : pm <= 35 ? 2 : pm <= 55 ? 3 : 4);
+  return AirQuality(pm.toInt(), level);
+}
+
 /// Loại cần poll trạng thái định kỳ (khớp Dashboard: máy cho ăn KHÔNG poll —
 /// tiết kiệm quota Tuya, chỉ đọc khi hiện + sau lệnh).
 bool needsPolling(DeviceType type) =>

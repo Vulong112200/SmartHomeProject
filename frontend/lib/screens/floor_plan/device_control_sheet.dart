@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/device_status.dart';
 import '../../core/device_type.dart';
 import '../../theme/app_colors.dart';
+import '../air_quality_badge.dart';
 import 'plan_device.dart';
 
 /// Bảng điều khiển 1 thiết bị, mở khi chạm icon trên sơ đồ.
@@ -98,6 +99,10 @@ class DeviceControlPanel extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 16),
+                if (device.type == DeviceType.airPurifier && airQualityOf(l.status) != null) ...[
+                  AirQualityBadge(airQualityOf(l.status)!),
+                  const SizedBox(height: 12),
+                ],
                 if (offline)
                   const _Note(Icons.wifi_off, 'Mất kết nối máy chủ — chưa điều khiển được. Đang thử kết nối lại...',
                       offlineColor),

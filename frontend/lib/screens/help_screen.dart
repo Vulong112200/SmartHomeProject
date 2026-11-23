@@ -40,9 +40,17 @@ const List<HelpTopic> helpTopics = [
   ]),
   HelpTopic(Icons.auto_awesome_outlined, 'Kịch bản (1 nút, nhiều thiết bị)', [
     'Chạm thẻ kịch bản để chạy, ví dụ "Ra khỏi nhà" = đóng cửa + tắt máy lọc + tắt máy bơm.',
+    'Kịch bản đọc như một câu: NẾU [điều kiện] THÌ [hành động], NGƯỢC LẠI [hành động — tùy chọn]. '
+        'Không có điều kiện thì bấm là chạy.',
+    'Điều kiện: khung giờ (vd 22:00 → 06:00), trạng thái thiết bị (vd cửa cuốn đang mở) hoặc PM2.5 của máy lọc '
+        '(vd trên 30). Thiết bị offline / không đọc được = chưa xác định → không chạy nhánh nào.',
+    'Bình thường kịch bản CHỈ chạy khi bạn bấm hoặc nói tên — điều kiện chỉ được kiểm đúng lúc đó.',
+    'Bật "TỰ ĐỘNG" (biểu tượng ⚡ trên thẻ): hệ thống tự kiểm theo chu kỳ (vd mỗi 10 phút) và chạy khi kết quả ĐỔI. '
+        'Ví dụ "22:00 → 06:00 VÀ cửa đang mở → đóng cửa": có người mở cửa lúc 23:00 thì lần kiểm sau cửa tự đóng lại.',
+    'Ví dụ máy lọc: "NẾU PM2.5 trên 30 THÌ lọc Cao, NGƯỢC LẠI lọc TB". Ai chỉnh tay ở giữa thì hệ thống giữ nguyên '
+        'tới khi PM2.5 đổi phía ngưỡng.',
+    'Kịch bản tự động không được mở cửa hay cho mèo ăn. Cửa mở bằng remote RF thì hệ thống không biết nên không tự đóng được.',
     'Kịch bản có MỞ CỬA sẽ hỏi xác nhận trước khi chạy.',
-    'Điều kiện (tùy chọn): chỉ chạy trong khung giờ (vd 22:00 → 06:00) hoặc khi thiết bị đang ở trạng thái nào đó (vd máy bơm đang tắt). '
-        'Không đạt — hoặc thiết bị offline — thì kịch bản bỏ qua, không gửi lệnh nào.',
     'Chủ nhà / người lớn: bấm "+ Kịch bản" để tạo, giữ lâu thẻ để sửa hoặc xóa.',
   ]),
   HelpTopic(Icons.schedule_outlined, 'Hẹn giờ', [

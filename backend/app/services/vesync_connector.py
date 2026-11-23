@@ -119,15 +119,46 @@ class VeSyncConnector(DeviceConnector):
             mode = self._read(purifier, 'mode', default='unknown')
             speed = self._read(purifier, 'fan_level', 'speed', default='unknown')
 
-            return {
+            state = {
                 "device_id": device_id,
                 "status": "ON" if str(raw_status).lower() == "on" else "OFF",
                 "mode": mode,
                 "speed": speed,
             }
+            state.update(self._air_quality_fields(purifier))
+            return state
         except Exception as e:
             print(f"[VeSync] Lỗi đọc trạng thái {device_id}: {e}")
             return {"device_id": device_id, "status": "offline"}
+
+    @staticmethod
+    def _air_quality_fields(purifier) -> Dict[str, Any]:
+        """
+        Chất lượng không khí từ cảm biến của máy (Core 300S...): `pm25` (µg/m³),
+        `air_quality` (mức 1 rất tốt … 4 kém, theo chính máy) và `filter_life` (%).
+
+        Chỉ đọc tên MỚI trên `purifier.state` của pyvesync 3.x — KHÔNG dùng `_read`
+        với tên 'air_quality': ở `state` đó là MỨC nhưng ở `purifier` (deprecated)
+        lại là PM2.5. Máy không có cảm biến / bản pyvesync cũ → bỏ key, không đoán.
+        Đọc từng trường riêng: một trường lỗi không làm mất các trường khác.
+        """
+        state = getattr(purifier, 'state', None)
+        if state is None:
+            return {}
+        out: Dict[str, Any] = {}
+        for key, attr, lo, hi in (("pm25", "pm25", 0, 2000),
+                                  ("air_quality", "air_quality_level", 1, 4),
+                                  ("filter_life", "filter_life", 0, 100)):
+            try:
+                val = getattr(state, attr, None)
+            except Exception:
+                continue
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                continue
+            val = int(val)
+            if lo <= val <= hi:
+                out[key] = val
+        return out
 
     async def turn_on(self, device_id: str) -> bool:
         purifier = await self._get_purifier(device_id)

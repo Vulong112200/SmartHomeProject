@@ -133,4 +133,115 @@ void main() {
       expect((r.ok, r.failed, r.skipped, r.conditionsBlocked), (1, 1, 1, false));
     });
   });
+
+  group('PM2.5, NGƯỢC LẠI, TỰ ĐỘNG', () {
+    test('điều kiện PM2.5: tạo, mô tả, gửi đúng shape backend', () {
+      final c = SceneCondition.air('air', above: true, value: 30);
+      expect(c.toJson(), {'type': 'air_quality', 'device_id': 'air', 'comparison': 'above', 'value': 30});
+      expect(describeSceneCondition(c, _devices), 'PM2.5 Lọc không khí trên 30');
+      expect(describeSceneCondition(SceneCondition.air('air', above: false, value: 15), _devices),
+          'PM2.5 Lọc không khí dưới 15');
+      final parsed = SceneCondition.fromJson(c.toJson());
+      expect((parsed.type, parsed.isAbove, parsed.value), ('air_quality', true, 30));
+    });
+
+    test('chỉ khung giờ thì không có điều kiện thiết bị', () {
+      expect(SceneConditions(items: [SceneCondition.time('22:00', '06:00')]).hasDeviceCondition, isFalse);
+      expect(SceneConditions(items: [SceneCondition.air('air', above: true, value: 30)]).hasDeviceCondition, isTrue);
+    });
+
+    test('parse trường mới; backend cũ = mặc định', () {
+      final s = Scene.fromJson({
+        'id': 9, 'name': 'Lọc theo PM2.5',
+        'actions': [{'device_id': 'air', 'action_type': 'mode', 'action_value': '3'}],
+        'else_actions': [{'device_id': 'air', 'action_type': 'mode', 'action_value': '2'}],
+        'auto_enabled': true, 'auto_interval_min': 5, 'auto_state': 'passed',
+        'auto_last_run_ms': 1700000000000, 'auto_last_detail': '10:00 PM2.5 = 47',
+      });
+      expect((s.autoEnabled, s.autoIntervalMin, s.autoState), (true, 5, 'passed'));
+      expect(s.elseActions.single.actionValue, '2');
+      expect(s.allActions.length, 2);
+      final old = Scene.fromJson({'id': 1, 'name': 'Cũ', 'actions': []});
+      expect(old.autoEnabled, isFalse);
+      expect(old.elseActions, isEmpty);
+      expect(old.autoIntervalMin, isNull);
+    });
+
+    test('mở cửa ở nhánh NGƯỢC LẠI cũng cần xác nhận', () {
+      const s = Scene(id: 1, name: 'x', actions: [SceneAction('pump', 'off')],
+          elseActions: [SceneAction('door', 'mode', 'open')]);
+      expect(sceneOpensDoor(s, _devices), isTrue);
+    });
+
+    test('tự động không được mở cửa / cho ăn', () {
+      final devices = [..._devices, {'id': 'feed', 'name': 'Máy cho mèo ăn', 'category': 'feeder'}];
+      expect(autoUnsafeReason(const SceneAction('door', 'mode', 'open'), devices), contains('MỞ cửa'));
+      expect(autoUnsafeReason(const SceneAction('door', 'mode', 'close'), devices), isNull);
+      expect(autoUnsafeReason(const SceneAction('feed', 'mode', '1'), devices), contains('cho ăn'));
+      expect(autoUnsafeReason(const SceneAction('air', 'mode', '3'), devices), isNull);
+    });
+
+    test('kết quả chạy nhánh NGƯỢC LẠI', () {
+      final r = SceneRunResult.fromResponse({
+        'status': 'success',
+        'data': {'results': [{'success': true}], 'skipped': 0, 'branch': 'else'},
+      });
+      expect(r.summary, 'Điều kiện không đạt → chạy “Ngược lại” • 1 xong');
+    });
+
+    test('tóm tắt kịch bản 1 câu', () {
+      final text = describeSceneLogic(
+        conditions: [SceneCondition.air('air', above: true, value: 30)],
+        operator: 'AND',
+        actions: const [SceneAction('air', 'mode', '3')],
+        elseActions: const [SceneAction('air', 'mode', '2')],
+        autoEnabled: true,
+        interval: 5,
+        devices: _devices,
+      );
+      expect(text, 'Tự kiểm mỗi 5 phút: nếu PM2.5 Lọc không khí trên 30 → Lọc không khí lọc cao, '
+          'ngược lại → Lọc không khí lọc tb.');
+    });
+
+    testWidgets('form: NẾU/THÌ/NGƯỢC LẠI/TỰ ĐỘNG chỉ hiện khi có điều kiện', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: SceneEditorScreen(devices: _devices)));
+      expect(find.text('NẾU'), findsOneWidget);
+      expect(find.text('HÀNH ĐỘNG'), findsOneWidget);
+      expect(find.text('NGƯỢC LẠI'), findsNothing);
+      expect(find.text('TỰ ĐỘNG'), findsNothing);
+
+      final scene = Scene(
+        id: 3, name: 'Lọc theo PM2.5',
+        actions: const [SceneAction('air', 'mode', '3')],
+        elseActions: const [SceneAction('air', 'mode', '2')],
+        conditions: SceneConditions(items: [SceneCondition.air('air', above: true, value: 30)]),
+        autoEnabled: true, autoIntervalMin: 5,
+      );
+      // Key mới: không thì State của form trước được dùng lại (late field đã khởi tạo).
+      await tester.pumpWidget(MaterialApp(home: SceneEditorScreen(key: UniqueKey(), scene: scene, devices: _devices)));
+      await tester.pumpAndSettle();
+      expect(find.text('THÌ'), findsOneWidget);
+      expect(find.text('PM2.5 Lọc không khí trên 30'), findsOneWidget);
+      // ListView chỉ dựng phần đang hiện — cuộn tới rồi mới kiểm.
+      await tester.scrollUntilVisible(find.text('NGƯỢC LẠI'), 200, scrollable: find.byType(Scrollable).first);
+      expect(find.text('NGƯỢC LẠI'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('5 phút'), 200, scrollable: find.byType(Scrollable).first);
+      expect(find.text('TỰ ĐỘNG'), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '5 phút')).selected, isTrue);
+    });
+
+    testWidgets('chỉ có khung giờ thì không bật được tự động', (tester) async {
+      final scene = Scene(
+        id: 4, name: 'Đêm',
+        actions: const [SceneAction('pump', 'off')],
+        conditions: SceneConditions(items: [SceneCondition.time('22:00', '06:00')]),
+      );
+      await tester.pumpWidget(MaterialApp(home: SceneEditorScreen(scene: scene, devices: _devices)));
+      await tester.scrollUntilVisible(find.text('Tự chạy khi điều kiện thay đổi'), 200,
+          scrollable: find.byType(Scrollable).first);
+      final sw = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
+      expect(sw.onChanged, isNull);
+      expect(find.textContaining('Cần ít nhất 1 điều kiện'), findsOneWidget);
+    });
+  });
 }

@@ -194,13 +194,16 @@ def _due_at(now: datetime, hhmm: str) -> datetime:
 # =========================================================
 async def _fire(db, sch, action_type: str, action_value: Optional[str],
                 detail: str, invalidate_cache: Optional[Callable],
-                brand: Optional[str] = None) -> tuple:
+                brand: Optional[str] = None, source: str = "schedule") -> tuple:
     """
     Gửi 1 hành động của lịch + ghi lịch sử (nguồn `schedule`, không có người bấm).
     Trả (ok, error). `brand` = hãng lấy từ bảng devices (mặc định sch.brand).
     Quá SEND_TIMEOUT_SECONDS = lỗi (kết quả không biết, không bao giờ báo thành công).
+    Kịch bản TỰ ĐỘNG (services/scene_automation.py) gửi qua đúng hàm này với
+    `source="scene"` — `sch` khi đó là {id, brand, device_id} của kịch bản.
     """
     brand = brand or sch.brand
+    who = f"Lịch #{sch.id}" if source == "schedule" else f"Kịch bản tự động #{sch.id}"
     ok, error = False, None
     try:
         ok = bool(await asyncio.wait_for(
@@ -208,13 +211,13 @@ async def _fire(db, sch, action_type: str, action_value: Optional[str],
             timeout=SEND_TIMEOUT_SECONDS,
         ))
         if not ok:
-            logger.warning(f"⏰ Lịch #{sch.id}: thiết bị KHÔNG nhận lệnh ({detail}).")
+            logger.warning(f"⏰ {who}: thiết bị KHÔNG nhận lệnh ({detail}).")
     except asyncio.TimeoutError:
         error = f"quá {SEND_TIMEOUT_SECONDS}s không phản hồi"
-        logger.error(f"⏰ Lịch #{sch.id} quá thời gian gửi lệnh ({detail}).")
+        logger.error(f"⏰ {who} quá thời gian gửi lệnh ({detail}).")
     except Exception as e:
         error = str(e)
-        logger.error(f"⏰ Lịch #{sch.id} lỗi thực thi ({detail}): {e}")
+        logger.error(f"⏰ {who} lỗi thực thi ({detail}): {e}")
     try:
         # Bản chụp thuần: record() rollback khi lỗi sẽ expire object ORM, mà
         # notify_command đọc lại thiết bị ngay sau đó.
@@ -226,12 +229,12 @@ async def _fire(db, sch, action_type: str, action_value: Optional[str],
         await _safe_rollback(db)
         device = None
     await command_log.record(db, device=device, device_id=sch.device_id, action_type=action_type,
-                             action_value=action_value, source="schedule", success=ok,
+                             action_value=action_value, source=source, success=ok,
                              detail=f"{detail}: {error}" if error else detail)
     # Lịch sử trước, /ws sau; lệnh lỗi không phát gì. Không bao giờ ném.
     # Trong worker không có kết nối /ws nào ⇒ no-op (app bắt kịp qua watcher/poll).
     realtime.manager.notify_command(device, action_type=action_type, action_value=action_value,
-                                    source="schedule", success=ok)
+                                    source=source, success=ok)
     return ok, error
 
 
@@ -321,8 +324,14 @@ class ScheduleEngine:
                  invalidate_cache: Optional[Callable] = None,
                  standby_when_worker_alive: bool = False,
                  use_db_clock: bool = False,
-                 info: Optional[str] = None):
+                 info: Optional[str] = None,
+                 automation=None):
         self.session_factory = session_factory
+        # Kịch bản TỰ ĐỘNG (services/scene_automation.SceneAutomation) — chạy CÙNG
+        # vòng lặp ⇒ thừa hưởng đứng chờ/nhịp tim/SCHEDULER_ENABLED. None = không chạy.
+        self.automation = automation
+        self._automation_task: Optional[asyncio.Task] = None
+        self._automation_failures = 0
         self.worker_id = worker_id
         self.role = role
         self.invalidate_cache = invalidate_cache
@@ -375,12 +384,54 @@ class ScheduleEngine:
                             raise  # mất DB: dừng cả tick, tick sau thử lại
                         logger.error(f"⏰ Lịch #{snap.id} lỗi xử lý: {e}")
 
+                self._kick_automation(now)
                 await self._housekeeping(db, now)
                 await self._heartbeat(db, now, "running")
                 return stats
             except Exception:
                 await _safe_rollback(db)
                 raise
+
+    # ---------------------------------------------------------- kịch bản tự động
+    def _kick_automation(self, now: datetime) -> None:
+        """
+        Chạy 1 lượt kịch bản tự động trong TASK RIÊNG (không await): đọc trạng thái
+        + gửi lệnh có thể mất cả phút, không được làm trễ việc bắn lịch (cửa sổ
+        120s). Lượt trước chưa xong thì bỏ lượt này — không chồng lượt.
+        Đang đứng chờ (worker lo) thì tick đã return trước khi tới đây.
+        """
+        if self.automation is None:
+            return
+        if self._automation_task is not None and not self._automation_task.done():
+            return
+        self._automation_task = asyncio.create_task(self._run_automation(now))
+
+    async def _run_automation(self, now: datetime) -> None:
+        try:
+            await self.automation.tick(now)
+            if self._automation_failures:
+                logger.warning(f"🤖 Kịch bản tự động KHÔI PHỤC sau {self._automation_failures} lượt lỗi.")
+            self._automation_failures = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # không bao giờ ném ra ngoài task
+            self._automation_failures += 1
+            if self._automation_failures == 1 or self._automation_failures % 20 == 0:
+                logger.error(f"🤖 Kịch bản tự động lỗi ({self._automation_failures} lượt liên tiếp): {e}")
+
+    async def wait_automation(self) -> None:
+        """Chờ lượt kịch bản tự động đang chạy xong (worker `once` / dừng sạch)."""
+        task = self._automation_task
+        if task is not None and not task.done():
+            try:
+                await task
+            except BaseException:
+                pass
+
+    def cancel_automation(self) -> None:
+        task = self._automation_task
+        if task is not None and not task.done():
+            task.cancel()
 
     def _clock_ms(self) -> int:
         """Giờ hiện tại theo đồng hồ của tick (giờ DB nếu use_db_clock), tính cả thời gian đã trôi trong tick."""
@@ -848,11 +899,15 @@ def scheduler_mode() -> str:
 
 
 async def scheduler_loop(invalidate_cache: Optional[Callable] = None, mode: str = "on",
-                         session_factory=None):
-    """Vòng lặp nền trong FastAPI (role `api`). Dừng bằng cancel task như trước."""
+                         session_factory=None, read_state: Optional[Callable] = None):
+    """Vòng lặp nền trong FastAPI (role `api`). Dừng bằng cancel task như trước.
+    `read_state` = cách đọc trạng thái cho kịch bản tự động (main._read_state_fresh)."""
+    from .scene_automation import SceneAutomation  # lazy: scene_automation import module này
+    factory = session_factory or AsyncSessionLocal
     engine = ScheduleEngine(
-        session_factory or AsyncSessionLocal, worker_id=make_worker_id("api"), role="api",
+        factory, worker_id=make_worker_id("api"), role="api",
         invalidate_cache=invalidate_cache, standby_when_worker_alive=(mode == "auto"),
+        automation=SceneAutomation(factory, read_state=read_state, invalidate_cache=invalidate_cache),
     )
     logger.info(f"⏰ Scheduler Hẹn giờ bắt đầu chạy (tick {TICK_SECONDS}s, grace {GRACE_SECONDS}s, "
                 f"chế độ {mode}, id {engine.worker_id})...")
@@ -860,6 +915,7 @@ async def scheduler_loop(invalidate_cache: Optional[Callable] = None, mode: str 
         await run_forever(engine)
     except asyncio.CancelledError:
         logger.info("⏰ Scheduler nhận lệnh dừng.")
+        engine.cancel_automation()
         # Task đã bị hủy: ghi "stopped" trong task con được che chắn để lần
         # await này không bị chính lệnh hủy cắt ngang.
         try:

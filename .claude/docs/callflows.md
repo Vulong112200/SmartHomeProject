@@ -445,15 +445,37 @@ Dashboard chạm thẻ kịch bản → _runScene
                   _read_state_fresh (connector.get_device_state, BỎ cache 3s, timeout 12s)
                   offline / lỗi / cửa đang chạy / không rõ → unknown
                4. gộp Kleene AND/OR → passed | failed | unknown
-          ≠ passed → logger.info, return {executed:false, results:[], conditions:{result, reason, items}}
+          failed + có else_actions → nhánh "else" (chạy else_actions như dưới)
+          unknown / failed không else → logger.info, return {executed:false, results:[], conditions:{result, reason, items}}
                      (KHÔNG chạm connector nào)
           = passed → hành động TUẦN TỰ qua _execute_device_action (ngoài khu → skipped, ghi Lịch sử)
+          → data kèm branch: "then" | "else"
       → executed:false → {status:"skipped", message:"Kịch bản đã bỏ qua: …", data}
   → SceneRunResult.fromResponse → snack (cam = bỏ qua vì điều kiện, đỏ = có lệnh lỗi)
 
 Giọng nói "đi ngủ" → /api/ai/parse → match_scene
   → kịch bản MỞ CỬA → từ chối (trước cả điều kiện)
   → _run_scene (cùng cổng điều kiện) → executed:false → bubble "Kịch bản đã bỏ qua: … <lý do>"
+```
+
+## 11b. Kịch bản TỰ ĐỘNG (chạy nền, không ai bấm)
+
+```
+ScheduleEngine.tick (30s, api trên Render hoặc worker tại nhà; đứng chờ thì dừng ở đây)
+  → _kick_automation(now): task riêng nếu lượt trước đã xong (không await — lịch không bị trễ)
+      → SceneAutomation.tick(now)
+          SELECT scenes WHERE auto_enabled AND (auto_next_check_ms IS NULL OR <= now)
+          mỗi kịch bản:
+            1. _claim: UPDATE ... SET auto_next_check_ms = now + chu kỳ WHERE (ảnh chụp khớp) → rowcount 1 mới làm
+            2. evaluate_conditions(visible_devices = MỌI thiết bị trong DB, read_state tiêm vào)
+                 api: main._read_state_fresh (cache + /ws) | worker: connector.get_device_state
+                 time_range quyết trước → ngoài khung giờ không đọc thiết bị
+            3. decide_branch(result, auto_state):
+                 passed & trước != passed → THÌ | failed & trước != failed → NGƯỢC LẠI | còn lại → không gửi
+            4. từng hành động TUẦN TỰ: thiết bị từ DB → normalize_action → auto_unsafe_reason (mở cửa / cho ăn → chặn)
+                 → scheduler._fire(source="scene", detail "Tự động: “tên”") → connector → command_logs → notify_command
+            5. _finish: UPDATE auto_state (passed|failed|retry_then|retry_else), auto_last_detail, auto_last_run_ms
+                 WHERE auto_next_check_ms = mốc đã claim (kịch bản bị sửa giữa chừng → bỏ kết quả)
 ```
 
 ## 12. Trạng thái thời gian thực (WebSocket /ws)

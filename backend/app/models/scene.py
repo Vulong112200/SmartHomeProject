@@ -1,5 +1,5 @@
 # backend/app/models/scene.py
-from sqlalchemy import Column, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, Integer, String, Text, false
 
 from app.core.database import Base
 
@@ -30,3 +30,21 @@ class SceneModel(Base):
     # hóa (services/scene_condition_engine.py). NULL = không điều kiện — kịch bản
     # cũ giữ nguyên hành vi. Thêm bằng run_startup_migrations (bảng đã có).
     conditions = Column(Text, nullable=True)
+    # Nhánh NGƯỢC LẠI: cùng shape `actions`, chạy khi điều kiện KHÔNG ĐẠT (failed —
+    # unknown thì không nhánh nào). NULL = không có nhánh này (hành vi cũ).
+    else_actions = Column(Text, nullable=True)
+
+    # ---- Kịch bản TỰ ĐỘNG (services/scene_automation.py) ----
+    # Bật thì bộ máy nền kiểm điều kiện mỗi `auto_interval_min` phút và chỉ chạy
+    # khi kết quả ĐỔI (không đạt -> đạt chạy `actions`, đạt -> không đạt chạy
+    # `else_actions`) ⇒ người trong nhà chỉnh tay thì giữ nguyên.
+    auto_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
+    auto_interval_min = Column(Integer, nullable=True)
+    # Mốc kiểm tra kế tiếp (epoch ms). Claim bằng compare-and-set trên cột này ⇒
+    # nhiều tiến trình (Render + worker) không chạy trùng. NULL = kiểm ngay.
+    auto_next_check_ms = Column(BigInteger, nullable=True)
+    # Kết quả lần kiểm gần nhất đã XỬ LÝ: passed | failed | retry_then | retry_else
+    # (lệnh lỗi -> kỳ sau thử lại). NULL = chưa kiểm lần nào kể từ lần sửa cuối.
+    auto_state = Column(String, nullable=True)
+    auto_last_run_ms = Column(BigInteger, nullable=True)   # lần GỬI LỆNH gần nhất
+    auto_last_detail = Column(Text, nullable=True)          # mô tả ngắn lần kiểm/chạy gần nhất

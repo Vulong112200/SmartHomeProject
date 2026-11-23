@@ -9,6 +9,8 @@ import 'profile_screen.dart';
 import '../core/config.dart';
 import '../core/device_api.dart';
 import '../core/device_order.dart';
+import '../core/device_status.dart';
+import 'air_quality_badge.dart';
 import '../core/device_type.dart';
 import '../core/household_api.dart';
 import '../core/realtime_service.dart';
@@ -446,9 +448,21 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      _runningScenes.contains(sc.id)
-                          ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: p.primary))
-                          : Icon(sceneIconOf(sc), color: p.primary, size: 24),
+                      Row(
+                        children: [
+                          _runningScenes.contains(sc.id)
+                              ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: p.primary))
+                              : Icon(sceneIconOf(sc), color: p.primary, size: 24),
+                          const Spacer(),
+                          // Kịch bản TỰ ĐỘNG: hệ thống tự kiểm theo chu kỳ (không cần bấm).
+                          if (sc.autoEnabled)
+                            Tooltip(
+                              message: 'Tự động • mỗi ${sc.autoIntervalMin ?? sceneAutoDefaultInterval} phút'
+                                  '${sc.autoLastDetail != null ? '\n${sc.autoLastDetail}' : ''}',
+                              child: const Icon(Icons.bolt_rounded, color: Colors.orange, size: 18),
+                            ),
+                        ],
+                      ),
                       Text(sc.name, maxLines: 2, overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: p.textMain, fontSize: 12, fontWeight: FontWeight.w600)),
                     ],
@@ -1153,6 +1167,11 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
             ],
           ),
           const SizedBox(height: 16),
+          // PM2.5 từ cảm biến của máy (có cả khi máy tắt; backend cũ/máy không cảm biến thì ẩn).
+          if (_isAirPurifier && airQualityOf(_status) != null) ...[
+            AirQualityBadge(airQualityOf(_status)!),
+            const SizedBox(height: 12),
+          ],
           if (_isAirPurifier)
             Wrap(spacing: 8.0, runSpacing: 8.0, children: [
               _buildModeButton('Thấp', '1', glowColor, selected: purifierKey == 'low'),

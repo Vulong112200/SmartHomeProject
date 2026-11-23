@@ -41,6 +41,7 @@ from app.models.command_log import CommandLogModel
 from app.services.vn_time_parser import resolve_target_days
 from app.services.device_actions import normalize_action
 from app.services import scene_condition_engine as scene_conditions
+from app.services import scene_automation
 from typing import Any
 
 # Tạm thời comment Automation Engine để tránh lỗi chưa hoàn thiện
@@ -168,7 +169,10 @@ async def lifespan(app: FastAPI):
     # mỗi lần đến hạn được giành bằng claim nguyên tử trong DB.
     sched_mode = scheduler_mode()
     scheduler_task = (
-        asyncio.create_task(scheduler_loop(invalidate_cache=_cache_invalidate, mode=sched_mode))
+        # read_state: kịch bản TỰ ĐỘNG (chạy cùng vòng lặp) đọc trạng thái qua
+        # _read_state_fresh ⇒ mỗi lần kiểm cũng cập nhật cache + phát /ws.
+        asyncio.create_task(scheduler_loop(invalidate_cache=_cache_invalidate, mode=sched_mode,
+                                           read_state=lambda d: _read_state_fresh(d)))
         if db_ready and sched_mode != "off" else None
     )
     if sched_mode == "off":
@@ -760,7 +764,8 @@ async def parse_voice_command(
         opens_door = any(
             a.get("action_value") == "open" and a.get("device_id") in devices_by_id
             and device_kind(devices_by_id[a["device_id"]]) == "curtain"
-            for a in json.loads(scene.actions or "[]")
+            # Cả hai nhánh: nhánh NGƯỢC LẠI cũng có thể là "mở cửa".
+            for a in _load_actions(scene.actions) + _load_actions(scene.else_actions)
         )
         # Nhận dạng giọng nói nghe nhầm là có: kịch bản MỞ CỬA chỉ chạy từ màn
         # hình (có hộp xác nhận), không chạy bằng giọng nói.
@@ -1125,6 +1130,11 @@ class SceneBody(BaseModel):
     actions: list[SceneAction] = []
     # {"operator": "AND"|"OR", "items": [...]} — kiểm kỹ ở scene_condition_engine.
     conditions: Any = None
+    # Nhánh NGƯỢC LẠI (chạy khi điều kiện KHÔNG ĐẠT). Rỗng = không có.
+    else_actions: list[SceneAction] | None = None
+    # Kịch bản TỰ ĐỘNG: hệ thống tự kiểm mỗi `auto_interval_min` phút.
+    auto_enabled: bool = False
+    auto_interval_min: int | None = None
 
 
 class SceneUpdate(BaseModel):
@@ -1133,6 +1143,19 @@ class SceneUpdate(BaseModel):
     sort_order: int | None = None
     actions: list[SceneAction] | None = None
     conditions: Any = None  # không gửi = giữ nguyên; null / items rỗng = bỏ hết điều kiện
+    # Không gửi = giữ nguyên (app cũ không biết các trường này). null / [] = bỏ nhánh.
+    else_actions: list[SceneAction] | None = None
+    auto_enabled: bool | None = None
+    auto_interval_min: int | None = None
+
+
+def _load_actions(text: str | None) -> list:
+    """Cột actions/else_actions -> list (hỏng -> [] — chỉ để HIỂN THỊ; luồng chạy tự kiểm)."""
+    try:
+        data = json.loads(text or "[]")
+    except (TypeError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
 
 
 def _scene_to_dict(s: SceneModel) -> dict:
@@ -1142,6 +1165,13 @@ def _scene_to_dict(s: SceneModel) -> dict:
         "actions": json.loads(s.actions or "[]"), "created_by": s.created_by,
         # Luôn là object (kể cả kịch bản cũ) — client khỏi phân biệt null.
         "conditions": conditions or {**scene_conditions.empty_conditions(), **({"invalid": True} if broken else {})},
+        # Trường THÊM (app cũ bỏ qua).
+        "else_actions": _load_actions(s.else_actions),
+        "auto_enabled": bool(s.auto_enabled),
+        "auto_interval_min": s.auto_interval_min,
+        "auto_state": s.auto_state,
+        "auto_last_run_ms": s.auto_last_run_ms,
+        "auto_last_detail": s.auto_last_detail,
     }
 
 
@@ -1151,7 +1181,8 @@ def _condition_device_ids(raw) -> list[str]:
     if not isinstance(items, list) or len(items) > scene_conditions.MAX_CONDITIONS:
         return []  # engine từ chối trước khi hỏi thiết bị nào — khỏi tra
     return [str(i.get("device_id") or "").strip() for i in items
-            if isinstance(i, dict) and i.get("type") == "device_state" and str(i.get("device_id") or "").strip()]
+            if isinstance(i, dict) and i.get("type") in scene_conditions.DEVICE_TYPES
+            and str(i.get("device_id") or "").strip()]
 
 
 async def _normalize_scene_conditions(db: AsyncSession, member: MemberModel, raw) -> str | None:
@@ -1182,21 +1213,81 @@ async def _normalize_scene_conditions(db: AsyncSession, member: MemberModel, raw
     return json.dumps(norm, ensure_ascii=False) if norm else None
 
 
-async def _normalize_scene_actions(db: AsyncSession, member: MemberModel, actions: list[SceneAction]) -> str:
-    """Kiểm từng hành động (thiết bị tồn tại + mình dùng được + hợp lệ với loại) -> JSON đã chuẩn hóa."""
+async def _normalize_scene_actions(db: AsyncSession, member: MemberModel, actions: list[SceneAction],
+                                   *, branch: str | None = None) -> str | None:
+    """
+    Kiểm từng hành động (thiết bị tồn tại + mình dùng được + hợp lệ với loại) -> JSON đã chuẩn hóa.
+    `branch="else"`: nhánh NGƯỢC LẠI — được phép rỗng (trả None = không có nhánh).
+    """
+    prefix = "Ngược lại: " if branch == "else" else ""
     if not actions:
+        if branch == "else":
+            return None
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Kịch bản cần ít nhất 1 hành động.")
     if len(actions) > _MAX_SCENE_ACTIONS:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Tối đa {_MAX_SCENE_ACTIONS} hành động.")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{prefix}Tối đa {_MAX_SCENE_ACTIONS} hành động.")
     out = []
     for a in actions:
         device = await require_device_access(db, member, a.device_id)
         try:
             action_type, action_value = normalize_action(device, a.action_type, a.action_value)
         except ValueError as e:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{device.name}: {e}")
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{prefix}{device.name}: {e}")
         out.append({"device_id": device.id, "action_type": action_type, "action_value": action_value})
     return json.dumps(out, ensure_ascii=False)
+
+
+_AUTO_RUNTIME_FIELDS = ("conditions", "actions", "else_actions", "auto_enabled", "auto_interval_min")
+
+
+async def _apply_scene_rules(db: AsyncSession, scene: SceneModel, *, explicit_auto: bool,
+                             explicit_else: bool, before: tuple | None = None) -> None:
+    """
+    Luật GỘP của kịch bản sau khi đã gán các trường (POST/PATCH):
+      - nhánh NGƯỢC LẠI cần có điều kiện;
+      - TỰ ĐỘNG cần ≥1 điều kiện về thiết bị/PM2.5, chu kỳ hợp lệ, và KHÔNG có
+        hành động hệ thống không được tự chạy (mở cửa, cho ăn) ở cả hai nhánh.
+    Vi phạm do CHÍNH request này bật/gửi (`explicit_*`) -> 400. Vi phạm phát
+    sinh từ request của app cũ (không biết các trường mới, vd xóa hết điều kiện
+    của một kịch bản tự động) -> TẮT tự động thay vì chặn app cũ, ghi log.
+    Đổi nội dung liên quan -> reset trạng thái chạy nền (kiểm lại ngay, như mới).
+    """
+    conditions, broken = scene_conditions.load_stored(scene.conditions)
+    if scene.else_actions and not conditions and not broken and explicit_else:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Nhánh “Ngược lại” chỉ dùng được khi kịch bản có điều kiện.")
+    if scene.auto_enabled:
+        if scene.auto_interval_min is None:
+            scene.auto_interval_min = scene_automation.DEFAULT_INTERVAL
+        problems = []
+        if not scene_conditions.has_device_condition(conditions):
+            problems.append("Kịch bản tự động cần ít nhất 1 điều kiện về thiết bị hoặc PM2.5 "
+                            "(chỉ có khung giờ thì dùng Hẹn giờ).")
+        for a in _load_actions(scene.actions) + _load_actions(scene.else_actions):
+            device = await _get(db, DeviceModel, DeviceModel.id == a.get("device_id"))
+            reason = device is not None and scene_automation.auto_unsafe_reason(
+                device, a.get("action_type"), a.get("action_value"))
+            if reason:
+                problems.append(reason)
+        if problems:
+            if explicit_auto:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, problems[0])
+            logger.warning(f"🤖 Tắt tự động kịch bản #{scene.id}: {problems[0]}")
+            scene.auto_enabled = False
+    after = tuple(getattr(scene, f) for f in _AUTO_RUNTIME_FIELDS)
+    if before is None or after != before:
+        scene.auto_state = None
+        scene.auto_next_check_ms = None
+        scene.auto_last_detail = None
+
+
+def _clean_auto_interval(value) -> int | None:
+    if value is None:
+        return None
+    if value not in scene_automation.AUTO_INTERVALS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"Chu kỳ kiểm tra phải là {', '.join(map(str, scene_automation.AUTO_INTERVALS))} phút.")
+    return value
 
 
 def _clean_scene_name(name: str | None) -> str:
@@ -1228,10 +1319,14 @@ async def create_scene(
     name = _clean_scene_name(body.name)
     actions = await _normalize_scene_actions(db, member, body.actions)
     conditions = await _normalize_scene_conditions(db, member, body.conditions)
+    else_actions = await _normalize_scene_actions(db, member, body.else_actions or [], branch="else")
     scene = SceneModel(
         name=name, icon=body.icon, sort_order=body.sort_order,
         actions=actions, created_by=member.user_id, conditions=conditions,
+        else_actions=else_actions, auto_enabled=bool(body.auto_enabled),
+        auto_interval_min=_clean_auto_interval(body.auto_interval_min),
     )
+    await _apply_scene_rules(db, scene, explicit_auto=True, explicit_else=True)
     db.add(scene)
     await db.commit()
     await db.refresh(scene)
@@ -1256,6 +1351,7 @@ async def update_scene(
     require_scene_write(member)
     scene = await _get_scene(db, scene_id)
     fields = body.model_dump(exclude_unset=True)
+    before = tuple(getattr(scene, f) for f in _AUTO_RUNTIME_FIELDS)
     if "name" in fields:
         scene.name = _clean_scene_name(fields["name"])
     if "icon" in fields:
@@ -1266,6 +1362,17 @@ async def update_scene(
         scene.actions = await _normalize_scene_actions(db, member, body.actions)
     if "conditions" in fields:
         scene.conditions = await _normalize_scene_conditions(db, member, body.conditions)
+    if "else_actions" in fields:
+        scene.else_actions = await _normalize_scene_actions(db, member, body.else_actions or [], branch="else")
+    if fields.get("auto_enabled") is not None:
+        scene.auto_enabled = bool(fields["auto_enabled"])
+    if "auto_interval_min" in fields:
+        scene.auto_interval_min = _clean_auto_interval(fields["auto_interval_min"])
+    await _apply_scene_rules(
+        db, scene, before=before,
+        explicit_auto=bool(fields.get("auto_enabled")) or fields.get("auto_interval_min") is not None,
+        explicit_else=bool(fields.get("else_actions")),
+    )
     await db.commit()
     await db.refresh(scene)
     return {"status": "success", "data": _scene_to_dict(scene)}
@@ -1289,8 +1396,10 @@ async def _run_scene(db: AsyncSession, member: MemberModel, scene: SceneModel) -
     thì interlock stop->open của cửa có thể lẫn với lệnh khác). Hành động trên
     thiết bị ngoài khu của người chạy bị BỎ QUA và báo lại, không chạy thay.
 
-    ĐIỀU KIỆN được đánh giá TRƯỚC lệnh đầu tiên; chỉ `passed` mới chạy tiếp —
-    `failed`/`unknown` trả `executed: False` mà không chạm connector nào.
+    ĐIỀU KIỆN được đánh giá TRƯỚC lệnh đầu tiên: `passed` chạy `actions` (nhánh
+    "then"); `failed` chạy `else_actions` nếu có (nhánh "else"), không có thì như
+    `unknown`: trả `executed: False` mà không chạm connector nào. `unknown` KHÔNG
+    BAO GIỜ chạy nhánh nào (vd máy lọc offline).
     """
     devices_by_id = {d.id: d for d in await visible_devices(db, member)}
     known_ids = None
@@ -1301,6 +1410,8 @@ async def _run_scene(db: AsyncSession, member: MemberModel, scene: SceneModel) -
     await _release(db)
 
     check = None
+    branch = "then"
+    else_actions = _load_actions(scene.else_actions)
     if broken or conditions:
         if broken:
             check = scene_conditions.broken_result()
@@ -1309,14 +1420,16 @@ async def _run_scene(db: AsyncSession, member: MemberModel, scene: SceneModel) -
                 conditions, visible_devices=devices_by_id, known_ids=known_ids,
                 read_state=_read_state_fresh,
             )
-        if check["result"] != scene_conditions.PASSED:
+        if check["result"] == scene_conditions.FAILED and else_actions:
+            branch = "else"
+        elif check["result"] != scene_conditions.PASSED:
             logger.info(f"🎬 Kịch bản #{scene.id} “{scene.name}” bị bỏ qua "
                         f"({check['result']}): {check['reason']}")
             return {"scene": scene.name, "executed": False, "results": [], "skipped": 0,
                     "conditions": check}
 
     results, skipped = [], 0
-    for a in json.loads(scene.actions or "[]"):
+    for a in (json.loads(scene.actions or "[]") if branch == "then" else else_actions):
         device = devices_by_id.get(a.get("device_id"))
         if device is None:
             skipped += 1
@@ -1326,7 +1439,7 @@ async def _run_scene(db: AsyncSession, member: MemberModel, scene: SceneModel) -
             member=member, source="scene", detail=f"Kịch bản “{scene.name}”",
         ))
     return {"scene": scene.name, "executed": True, "results": results, "skipped": skipped,
-            "conditions": check}
+            "conditions": check, "branch": branch}
 
 
 def _scene_skip_message(data: dict) -> str:

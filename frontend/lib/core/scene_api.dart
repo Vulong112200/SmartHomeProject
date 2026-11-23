@@ -25,7 +25,11 @@ class SceneAction {
 class SceneCondition {
   static const timeRange = 'time_range';
   static const deviceState = 'device_state';
+  static const airQuality = 'air_quality';
   static const defaultTimezone = 'Asia/Ho_Chi_Minh';
+
+  /// Loại điều kiện phải ĐỌC thiết bị (khác khung giờ) — kịch bản tự động cần ≥1.
+  static const deviceTypes = {deviceState, airQuality};
 
   final String type;
   final Map<String, dynamic> data;
@@ -40,6 +44,10 @@ class SceneCondition {
   factory SceneCondition.device(String deviceId, String expected) =>
       SceneCondition._(deviceState, {'device_id': deviceId, 'expected_state': expected});
 
+  /// PM2.5 của máy lọc [deviceId] TRÊN ([above] = true) hoặc DƯỚI ngưỡng [value] µg/m³.
+  factory SceneCondition.air(String deviceId, {required bool above, required int value}) =>
+      SceneCondition._(airQuality, {'device_id': deviceId, 'comparison': above ? 'above' : 'below', 'value': value});
+
   factory SceneCondition.fromJson(Map<String, dynamic> j) {
     final data = Map<String, dynamic>.from(j)..remove('type');
     return SceneCondition._('${j['type'] ?? ''}', data);
@@ -51,6 +59,8 @@ class SceneCondition {
   String? get end => data['end']?.toString();
   String? get deviceId => data['device_id']?.toString();
   String? get expectedState => data['expected_state']?.toString();
+  bool get isAbove => data['comparison']?.toString() != 'below';
+  int? get value => (data['value'] as num?)?.toInt();
 
   /// Khoảng giờ vắt qua nửa đêm (22:00 → 06:00).
   bool get isOvernight => type == timeRange && (start ?? '').compareTo(end ?? '') > 0;
@@ -66,6 +76,9 @@ class SceneConditions {
   static const none = SceneConditions();
 
   bool get isEmpty => items.isEmpty;
+
+  /// Có ít nhất 1 điều kiện về thiết bị/PM2.5 (không chỉ khung giờ)?
+  bool get hasDeviceCondition => items.any((c) => SceneCondition.deviceTypes.contains(c.type));
 
   /// Backend cũ không trả `conditions` -> không điều kiện.
   factory SceneConditions.fromJson(Object? j) {
@@ -83,13 +96,31 @@ class SceneConditions {
   Map<String, dynamic> toJson() => {'operator': operator, 'items': [for (final c in items) c.toJson()]};
 }
 
-/// Kịch bản: 1 nút chạy nhiều hành động (khớp bảng `scenes`).
+/// Chu kỳ kiểm tra của kịch bản tự động (phút) — khớp backend
+/// services/scene_automation.AUTO_INTERVALS.
+const sceneAutoIntervals = [2, 5, 10, 15, 30, 60];
+const sceneAutoDefaultInterval = 10;
+
+List<SceneAction> _actionsFrom(Object? raw) => ((raw as List?) ?? [])
+    .whereType<Map>()
+    .map((e) => SceneAction.fromJson(Map<String, dynamic>.from(e)))
+    .toList();
+
+/// Kịch bản (khớp bảng `scenes`): NẾU [conditions] THÌ [actions] NGƯỢC LẠI
+/// [elseActions]. [autoEnabled] = hệ thống tự kiểm mỗi [autoIntervalMin] phút và
+/// chạy khi kết quả điều kiện ĐỔI; tắt = chỉ chạy khi bấm / nói tên.
 class Scene {
   final int id;
   final String name;
   final String? icon;
   final List<SceneAction> actions;
   final SceneConditions conditions;
+  final List<SceneAction> elseActions;
+  final bool autoEnabled;
+  final int? autoIntervalMin;
+  final String? autoState;      // passed | failed | retry_then | retry_else | null
+  final int? autoLastRunMs;     // lần hệ thống tự GỬI LỆNH gần nhất
+  final String? autoLastDetail; // mô tả lần kiểm/chạy gần nhất
 
   const Scene({
     required this.id,
@@ -97,16 +128,30 @@ class Scene {
     this.icon,
     required this.actions,
     this.conditions = SceneConditions.none,
+    this.elseActions = const [],
+    this.autoEnabled = false,
+    this.autoIntervalMin,
+    this.autoState,
+    this.autoLastRunMs,
+    this.autoLastDetail,
   });
+
+  /// Mọi hành động của cả hai nhánh (vd kiểm "có mở cửa không").
+  List<SceneAction> get allActions => [...actions, ...elseActions];
 
   factory Scene.fromJson(Map<String, dynamic> j) => Scene(
         id: (j['id'] as num).toInt(),
         name: '${j['name'] ?? ''}',
         icon: j['icon'] as String?,
-        actions: ((j['actions'] as List?) ?? [])
-            .map((e) => SceneAction.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList(),
+        actions: _actionsFrom(j['actions']),
         conditions: SceneConditions.fromJson(j['conditions']),
+        // Backend cũ không có các trường dưới -> mặc định = hành vi cũ.
+        elseActions: _actionsFrom(j['else_actions']),
+        autoEnabled: j['auto_enabled'] == true,
+        autoIntervalMin: (j['auto_interval_min'] as num?)?.toInt(),
+        autoState: j['auto_state'] as String?,
+        autoLastRunMs: (j['auto_last_run_ms'] as num?)?.toInt(),
+        autoLastDetail: j['auto_last_detail'] as String?,
       );
 }
 
@@ -118,8 +163,10 @@ class SceneRunResult {
   final int skipped;
   final String? blockedMessage; // "Kịch bản đã bỏ qua: ..." — không lệnh nào được gửi
   final String? blockedReason;  // lý do chi tiết từ backend, vd "Máy bơm đang bật (cần đang tắt)"
+  final bool elseBranch;        // điều kiện không đạt -> đã chạy nhánh NGƯỢC LẠI
 
-  const SceneRunResult(this.ok, this.failed, this.skipped, {this.blockedMessage, this.blockedReason});
+  const SceneRunResult(this.ok, this.failed, this.skipped,
+      {this.blockedMessage, this.blockedReason, this.elseBranch = false});
 
   bool get conditionsBlocked => blockedMessage != null;
 
@@ -134,14 +181,20 @@ class SceneRunResult {
     }
     final results = ((data['results'] as List?) ?? []).whereType<Map>();
     final ok = results.where((r) => r['success'] == true).length;
-    return SceneRunResult(ok, results.length - ok, (data['skipped'] as num?)?.toInt() ?? 0);
+    return SceneRunResult(ok, results.length - ok, (data['skipped'] as num?)?.toInt() ?? 0,
+        elseBranch: data['branch'] == 'else');
   }
 
   String get summary {
     if (conditionsBlocked) {
       return blockedReason == null ? blockedMessage! : '$blockedMessage\n$blockedReason';
     }
-    final parts = <String>[if (ok > 0) '$ok xong', if (failed > 0) '$failed lỗi', if (skipped > 0) '$skipped bỏ qua (ngoài khu)'];
+    final parts = <String>[
+      if (elseBranch) 'Điều kiện không đạt → chạy “Ngược lại”',
+      if (ok > 0) '$ok xong',
+      if (failed > 0) '$failed lỗi',
+      if (skipped > 0) '$skipped bỏ qua (ngoài khu)',
+    ];
     return parts.isEmpty ? 'Không có hành động nào' : parts.join(' • ');
   }
 }
@@ -173,13 +226,17 @@ class SceneApi {
   }
 
   /// Tạo ([id] null) hoặc sửa kịch bản. Trả lỗi tiếng Việt hoặc null nếu thành công.
-  /// Luôn gửi `conditions` (kể cả rỗng) để sửa kịch bản xóa được điều kiện cũ.
+  /// Luôn gửi `conditions`, `else_actions`, `auto_*` (kể cả rỗng/tắt) để sửa kịch
+  /// bản xóa được giá trị cũ.
   static Future<String?> save({
     int? id,
     required String name,
     String? icon,
     required List<SceneAction> actions,
     SceneConditions conditions = SceneConditions.none,
+    List<SceneAction> elseActions = const [],
+    bool autoEnabled = false,
+    int autoIntervalMin = sceneAutoDefaultInterval,
   }) async {
     final headers = await _headers(jsonBody: true);
     final body = json.encode({
@@ -187,6 +244,9 @@ class SceneApi {
       'icon': icon,
       'actions': [for (final a in actions) a.toJson()],
       'conditions': conditions.toJson(),
+      'else_actions': [for (final a in elseActions) a.toJson()],
+      'auto_enabled': autoEnabled,
+      'auto_interval_min': autoIntervalMin,
     });
     final (_, err) = await _send(() => id == null
         ? http.post(Uri.parse(_base), headers: headers, body: body)

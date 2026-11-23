@@ -197,6 +197,17 @@ _WANTED_COLUMNS = {
         # Điều kiện chạy kịch bản. Nullable, không default: hàng cũ = NULL =
         # không điều kiện, chạy y như trước; `actions` không bị đụng tới.
         "conditions": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        # Nhánh NGƯỢC LẠI + kịch bản TỰ ĐỘNG. Hàng cũ: NULL / tắt ⇒ y như trước.
+        "else_actions": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "auto_enabled": {
+            "sqlite": "INTEGER NOT NULL DEFAULT 0",
+            "postgresql": "BOOLEAN NOT NULL DEFAULT FALSE",
+        },
+        "auto_interval_min": {"sqlite": "INTEGER", "postgresql": "INTEGER"},
+        "auto_next_check_ms": {"sqlite": "INTEGER", "postgresql": "BIGINT"},
+        "auto_state": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "auto_last_run_ms": {"sqlite": "INTEGER", "postgresql": "BIGINT"},
+        "auto_last_detail": {"sqlite": "TEXT", "postgresql": "TEXT"},
     },
     "zones": {
         # Đợt 2 — khu dùng chung cả nhà.
@@ -219,7 +230,11 @@ _REQUIRED_SCHEMA = {
     "members": {"user_id", "email", "display_name", "role", "status", "avatar_color", "sort_order"},
     "zones": {"id", "name", "sort_order", "is_shared"},
     "member_zone_access": {"user_id", "zone_id"},
-    "scenes": {"id", "name", "icon", "sort_order", "actions", "created_by", "conditions"},
+    "scenes": {
+        "id", "name", "icon", "sort_order", "actions", "created_by", "conditions",
+        "else_actions", "auto_enabled", "auto_interval_min", "auto_next_check_ms",
+        "auto_state", "auto_last_run_ms", "auto_last_detail",
+    },
     "command_logs": {
         "id", "at_ms", "device_id", "device_name", "action_type", "action_value",
         "action_label", "source", "user_id", "user_name", "success", "detail", "ext_id",

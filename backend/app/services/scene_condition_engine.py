@@ -8,9 +8,15 @@ Schema lưu ở `scenes.conditions` (JSON text, NULL = không có điều kiện
       "items": [
         {"type": "time_range", "start": "22:00", "end": "06:00",
          "timezone": "Asia/Ho_Chi_Minh"},
-        {"type": "device_state", "device_id": "<id thật>", "expected_state": "off"}
+        {"type": "device_state", "device_id": "<id thật>", "expected_state": "off"},
+        {"type": "air_quality", "device_id": "<id máy lọc>", "comparison": "above",
+         "value": 30}
       ]
     }
+
+`air_quality` so PM2.5 (µg/m³, cảm biến của chính máy lọc — `pm25` trong trạng
+thái VeSync) với ngưỡng: "above" = LỚN HƠN ngưỡng, "below" = NHỎ HƠN ngưỡng.
+Máy offline / không báo PM2.5 -> unknown (không bao giờ coi là đạt).
 
 Kết quả đánh giá là logic BA GIÁ TRỊ: passed | failed | unknown.
   AND: có failed -> failed; còn lại có unknown -> unknown; hết -> passed.
@@ -38,6 +44,8 @@ MAX_CONDITIONS = 10
 STATE_READ_TIMEOUT = 12.0  # giây/thiết bị; app chờ /run tối đa 40s
 
 PASSED, FAILED, UNKNOWN, NOT_EVALUATED = "passed", "failed", "unknown", "not_evaluated"
+# Loại điều kiện phải ĐỌC thiết bị (gọi cloud) — đánh giá sau điều kiện giờ.
+DEVICE_TYPES = ("device_state", "air_quality")
 OPERATORS = ("AND", "OR")
 
 # Trạng thái mong muốn hợp lệ theo LOẠI (models/device.device_kind). Máy cho ăn
@@ -60,6 +68,12 @@ _DOOR_OBSERVED = {
     "open": "open", "closed": "closed", "partial": "partial",
     "opening": "moving", "closing": "moving", "stopped": None, "unknown": None,
 }
+
+# Ngưỡng PM2.5 hợp lệ (µg/m³) + cách so sánh.
+AIR_COMPARISONS = ("above", "below")
+AIR_VALUE_MIN, AIR_VALUE_MAX = 1, 999
+# Loại thiết bị có cảm biến PM2.5 (VeSync Core 300S...).
+AIR_QUALITY_KINDS = ("purifier",)
 
 _HHMM = re.compile(r"^(\d{1,2}):(\d{2})$")
 
@@ -121,6 +135,35 @@ def _normalize_device_state(item: dict, get_device: Callable[[str], Any]) -> dic
     return {"type": "device_state", "device_id": device.id, "expected_state": expected}
 
 
+def _normalize_air_quality(item: dict, get_device: Callable[[str], Any]) -> dict:
+    device_id = str(item.get("device_id") or "").strip()
+    if not device_id:
+        raise ValueError("Điều kiện chất lượng không khí thiếu device_id.")
+    device = get_device(device_id)  # 404/403 của household đi thẳng ra ngoài
+    if device_kind(device) not in AIR_QUALITY_KINDS:
+        raise ValueError(f"{device.name}: không có cảm biến PM2.5 (chỉ dùng máy lọc không khí).")
+    comparison = str(item.get("comparison") or "").strip().lower()
+    if comparison not in AIR_COMPARISONS:
+        raise ValueError("So sánh PM2.5 phải là above (trên) hoặc below (dưới).")
+    value = item.get("value")
+    if isinstance(value, bool):
+        value = None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = None
+    if number is None or number != int(number) or not (AIR_VALUE_MIN <= number <= AIR_VALUE_MAX):
+        raise ValueError(f"Ngưỡng PM2.5 phải là số nguyên {AIR_VALUE_MIN}–{AIR_VALUE_MAX}.")
+    return {"type": "air_quality", "device_id": device.id, "comparison": comparison,
+            "value": int(number)}
+
+
+def has_device_condition(conditions: dict | None) -> bool:
+    """Có ít nhất 1 điều kiện đọc THIẾT BỊ (không chỉ khung giờ)?"""
+    return any(isinstance(i, dict) and i.get("type") in DEVICE_TYPES
+               for i in (conditions or {}).get("items") or [])
+
+
 def normalize_conditions(raw: Any, get_device: Callable[[str], Any]) -> dict | None:
     """
     Kiểm + chuẩn hóa điều kiện client gửi. Trả None khi không có điều kiện nào
@@ -151,6 +194,8 @@ def normalize_conditions(raw: Any, get_device: Callable[[str], Any]) -> dict | N
             out.append(_normalize_time_range(item))
         elif kind == "device_state":
             out.append(_normalize_device_state(item, get_device))
+        elif kind == "air_quality":
+            out.append(_normalize_air_quality(item, get_device))
         else:
             raise ValueError(f"Loại điều kiện không hỗ trợ: {kind}")
     return {"operator": operator, "items": out} if out else None
@@ -265,6 +310,59 @@ async def _eval_device(item: dict, visible_devices: dict, known_ids: set,
     return _result(item, FAILED, f"{label} (cần {_STATE_LABELS.get(expected, expected)})")
 
 
+async def _eval_air(item: dict, visible_devices: dict, known_ids: set,
+                    read_state: Callable[[Any], Awaitable[dict]]) -> dict:
+    device_id = item.get("device_id")
+    device = visible_devices.get(device_id)
+    if device is None:
+        if device_id in known_ids:
+            return _result(item, UNKNOWN, "Bạn không có quyền với thiết bị trong điều kiện")
+        return _result(item, UNKNOWN, "Thiết bị trong điều kiện không còn tồn tại")
+    comparison, threshold = item.get("comparison"), item.get("value")
+    if (device_kind(device) not in AIR_QUALITY_KINDS or comparison not in AIR_COMPARISONS
+            or isinstance(threshold, bool) or not isinstance(threshold, (int, float))):
+        return _result(item, UNKNOWN, f"Điều kiện PM2.5 không còn hợp lệ với {device.name}")
+
+    try:
+        state = await asyncio.wait_for(read_state(device), STATE_READ_TIMEOUT)
+    except asyncio.TimeoutError:
+        return _result(item, UNKNOWN, f"Không đọc được PM2.5 của {device.name} (quá thời gian)")
+    except Exception:
+        return _result(item, UNKNOWN, f"Không đọc được PM2.5 của {device.name}")
+
+    if not isinstance(state, dict) or str(state.get("status") or "").lower() == "offline":
+        return _result(item, UNKNOWN, f"{device.name} đang offline")
+    pm25 = state.get("pm25")
+    if isinstance(pm25, bool) or not isinstance(pm25, (int, float)):
+        return _result(item, UNKNOWN, f"{device.name} chưa báo chỉ số PM2.5")
+    word = "trên" if comparison == "above" else "dưới"
+    ok = pm25 > threshold if comparison == "above" else pm25 < threshold
+    label = f"PM2.5 {device.name} = {pm25:g}"
+    if ok:
+        return _result(item, PASSED, f"{label} ({word} {threshold:g})")
+    return _result(item, FAILED, f"{label} (cần {word} {threshold:g})")
+
+
+def _memo_reader(read_state: Callable[[Any], Awaitable[dict]]) -> Callable[[Any], Awaitable[dict]]:
+    """
+    Một lần đánh giá chỉ đọc MỖI thiết bị một lần (cùng máy lọc trong 2 điều
+    kiện -> 1 request cloud). Các điều kiện chạy song song nên chia sẻ Task.
+    """
+    tasks: dict[Any, asyncio.Task] = {}
+
+    async def read(device):
+        key = getattr(device, "id", id(device))
+        task = tasks.get(key)
+        if task is None:
+            task = tasks[key] = asyncio.ensure_future(read_state(device))
+            # Quá thời gian thì người chờ bỏ đi nhưng Task vẫn chạy nốt: lấy lỗi
+            # (nếu có) để asyncio không cảnh báo "exception was never retrieved".
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return await asyncio.shield(task)
+
+    return read
+
+
 def combine(operator: str, results: list[str]) -> str:
     """Gộp ba giá trị theo AND/OR (Kleene). Danh sách rỗng = passed."""
     if not results:
@@ -311,14 +409,17 @@ async def evaluate_conditions(
         kind = item.get("type") if isinstance(item, dict) else None
         if kind == "time_range":
             results[i] = _eval_time(item, now)
-        elif kind != "device_state":
+        elif kind not in DEVICE_TYPES:
             results[i] = _result(item if isinstance(item, dict) else {}, UNKNOWN, "Loại điều kiện không hỗ trợ")
 
     pending = [i for i, r in enumerate(results) if r is None]
     if pending and not _decided(operator, [r["result"] for r in results if r]):
         # Chỉ ĐỌC trạng thái — song song được, không như hành động (tuần tự).
+        reader = _memo_reader(read_state)
         evaluated = await asyncio.gather(*(
-            _eval_device(items[i], visible_devices, known_ids, read_state) for i in pending
+            (_eval_air if items[i].get("type") == "air_quality" else _eval_device)(
+                items[i], visible_devices, known_ids, reader)
+            for i in pending
         ))
         for i, r in zip(pending, evaluated):
             results[i] = r

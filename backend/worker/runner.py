@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.core.database import make_session_factory
 from app.services.connector_manager import device_manager, register_default_connectors
+from app.services.scene_automation import SceneAutomation
 from app.services.scheduler import ScheduleEngine, make_worker_id, run_forever
 
 from .config import WorkerConfig
@@ -89,6 +90,8 @@ async def run_worker(cfg: WorkerConfig, once: bool = False) -> int:
         sched = ScheduleEngine(
             Session, worker_id=make_worker_id("worker"), role="worker",
             use_db_clock=not cfg.is_sqlite, info=f"v={version}",
+            # Kịch bản tự động: đọc thẳng connector (worker không có cache/ws).
+            automation=SceneAutomation(Session),
         )
         logger.info(f"⏰ Worker id {sched.worker_id} bắt đầu bắn lịch.")
         try:
@@ -98,6 +101,8 @@ async def run_worker(cfg: WorkerConfig, once: bool = False) -> int:
             else:
                 await run_forever(sched, stop, cfg.tick_seconds)
         finally:
+            # Không cắt ngang kịch bản tự động đang gửi lệnh (vd đang đóng cửa).
+            await sched.wait_automation()
             await sched.mark_stopped()
         logger.info("👋 Worker đã dừng sạch.")
         return 0
