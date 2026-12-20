@@ -139,7 +139,7 @@
 - **Backend:** `/api/test-control/{brand}/{id}?action=` và `/mode?mode=` (`main.py`) → connector `turn_on/turn_off/set_mode`.
 - **Frontend:** `DeviceApi.sendMode`/`sendAction` · nút mode + switch trong `dashboard_tab.dart`.
 - **Key logic:**
-  - Endpoint kiểm tra `bool` connector trả về — lệnh thất bại → `{status:"error"}` (không còn luôn "success"). `DeviceApi._isOk` đọc `body['status']` chứ không chỉ HTTP 200.
+  - Endpoint kiểm tra `bool` connector trả về — lệnh thất bại → `{status:"error", message}` với `message` = `connector.last_error` (vd `Tuya 28841004: ...`, reset trước mỗi lệnh). `DeviceApi.sendAction/sendMode` trả `String?` (null = OK) và snack đúng lý do.
   - Frontend: `_sending` chặn double-tap; `_pendingMode` tô sáng lạc quan nút vừa bấm. **Reconcile theo giá trị**: `_refreshStatus` chỉ xóa `_pendingMode` khi `_currentModeValue(status thật)` KHỚP mode vừa bấm (hoặc quá hạn `_pendingSince` ~10s) → highlight KHÔNG nhảy về mode cũ khi cloud chưa propagate. `_refreshAfterCommand` poll lại nhiều nhịp (~0.7/1.3/2/3s) với `fresh=true` (bỏ cache), dừng sớm khi đã khớp.
   - Nút cửa (Mở/Dừng/Đóng) KHÔNG bị khóa — luôn bấm được; tô sáng nút khớp `door_state` (`activeDoorMode`). Backend tự chèn `stop` trước open/close nên an toàn.
   - Connector Tuya/Rojeco dùng `asyncio.to_thread` cho call HTTP đồng bộ → không block event loop. Mode phụ thuộc brand (tuya: open/close/stop; vesync: low/med/high/auto/sleep/off).
@@ -147,7 +147,7 @@
 ### Trạng thái sống thiết bị
 - **Status:** ✅ done
 - **Backend:** `/api/devices/{brand}/{id}/status` (`main.py`, opt `?fresh=1` bỏ cache) → `connector.get_device_state`; cache in-memory TTL ~3s (`_status_cache`), tự xóa sau mỗi lệnh điều khiển.
-- **Frontend:** `DeviceApi.fetchStatus(brand, id, {fresh})` (`device_api.dart`) — dùng ở dashboard & shortcut handler; card máy lọc/cửa tự động poll `Timer.periodic(6s)` (dùng cache) **chỉ khi /ws không live** (xem "Trạng thái thiết bị thời gian thực"), refresh sau lệnh dùng `fresh:true`. **Poll tự tạm dừng** khi tab Home ẩn (`DashboardTab.isVisible` từ IndexedStack) hoặc app vào nền (`WidgetsBindingObserver`), refresh ngay khi hiển thị lại (`didUpdateWidget` + `_setPolling`). Card báo ON/OFF thật về parent qua `onStatusChanged` → header đếm "Đang bật" chính xác (trước đây chỉ đếm `is_active` tĩnh).
+- **Frontend:** `DeviceApi.fetchStatus(brand, id, {fresh})` (`device_api.dart`) — dùng ở dashboard & Home Widget; card máy lọc/cửa tự động poll `Timer.periodic(6s)` (dùng cache) **chỉ khi /ws không live** (xem "Trạng thái thiết bị thời gian thực"), refresh sau lệnh dùng `fresh:true`. **Poll tự tạm dừng** khi tab Home ẩn (`DashboardTab.isVisible` từ IndexedStack) hoặc app vào nền (`WidgetsBindingObserver`), refresh ngay khi hiển thị lại (`didUpdateWidget` + `_setPolling`). Card báo ON/OFF thật về parent qua `onStatusChanged` → header đếm "Đang bật" chính xác (trước đây chỉ đếm `is_active` tĩnh).
 - **Key logic:** shape khác nhau theo brand; field chung là `status` (ON/OFF/offline). Tuya thêm `door_state`/`position`; VeSync thêm `mode`/`speed`. Rojeco: `status` ON(online)/offline + `feed_state` (standby/feeding/done) + `last_feed` (DP `feed_report`); card + widget hiện "Sẵn sàng • lần trước N phần" / "Đang nhả hạt..." / "Mất kết nối".
   - VeSync connector viết cho pyvesync 3.4.2: `_read()` ưu tiên `purifier.state.*` (tránh property deprecated), bọc try/except. `set_mode` ưu tiên API mới `set_fan_speed`/`set_auto_mode`/`set_sleep_mode` (fallback hàm cũ), validate theo `purifier.fan_levels`.
   - **Tuya cửa — suy `door_state` từ trạng thái THẬT trên cloud, KHÔNG từ lịch sử lệnh app.** `get_device_state` đọc DP status từ cloud rồi ưu tiên theo thứ tự: (1) **vị trí thật** (thử lần lượt `_POSITION_DPS`=`percent_state`/`position`/`curtain_position`/`percent_control`) → 100=open, 0=closed, giữa=partial; (2) **tình trạng thật** (`_WORK_STATE_DPS`=`work_state`/`doorcontrol_state`/`situation_set`/`door_state`) map qua `_WORK_STATE_MAP`; (3) **chỉ khi không có (1)(2)** mới fallback DP `control` (= LỆNH CUỐI echo trên cloud, có thể cũ/kẹt). Không nhận ra DP nào → `unknown` + in cảnh báo `[Tuya Door] ⚠️ ... dps=...`. Tên DP là danh sách ứng viên (hằng số đầu `tuya_connector.py`) — bổ sung tên nếu log báo thiết bị dùng tên khác.
@@ -191,15 +191,28 @@
   - `fetchDevices` gọi `DeviceOrder.apply(devices, order)`: sắp theo thứ tự đã lưu; thiết bị CHƯA có trong thứ tự (mới thêm) giữ thứ tự backend và đẩy xuống cuối.
   - Card bỏ animation entrance để tránh nhấp nháy khi kéo; key `ValueKey(id)` giữ state card (poll không restart) khi đổi chỗ. Gợi ý "Kéo biểu tượng ⋮⋮ bên phải thẻ để sắp xếp" hiện khi có >1 thiết bị.
 
-### Home-screen Shortcut (icon xử lý nhanh)
+### Cửa cuốn mở theo % (hiệu chỉnh thời gian + preset)
 - **Status:** ✅ done
-- **Backend:** dùng lại `/status` + `/mode`.
-- **Frontend:** `shortcut_service.dart` (MethodChannel `smarthome/shortcuts`, quick_actions iOS) · `shortcut_handler.dart` (handle + `ShortcutIcons`) · `MainActivity.kt` (buildShortcut/resolveIcon/pin/update) · `res/drawable/ic_*`.
+- **Backend:** cột `devices.door_config` (JSON text `{open_s, close_s, presets:[{name, percent}]}`), `PATCH /api/devices/{id}` (`DoorConfig`/`DoorPreset` pydantic: 3–120s, % 1–99, ≤8 preset, chủ nhà). `TuyaConnector.set_mode(id, "1".."99")` → `_go_to_percent`. `device_actions` cho cửa nhận `"1".."99"` ⇒ dùng được trong lịch/kịch bản.
+- **Frontend:** `screens/door_setup_screen.dart` (bấm giờ đo + sửa tay + preset slider), chip preset + ⚙ trên card cửa (`canSetupDoor` = `profile.canAdmin`), `deviceActionOptions(type, presets: doorPresetsOf(device))` ở form Hẹn giờ/Kịch bản, `deviceActionLabel` → "Mở N%".
 - **Key logic:**
-  - Icon phản ánh trạng thái: `ShortcutIcons.purifier/door/feeder` map trạng thái → tên drawable; native `resolveIcon()` tra theo tên trong `drawable`/`mipmap`, thiếu → fallback `launcher_icon`. **Các drawable ic_purifier_*/ic_door_*/ic_feeder phải tồn tại** (đã tạo).
-  - Khi bấm: purifier/door đọc trạng thái thật (`fetchStatus`) → tính bước kế → thực thi → `updateShortcutIcon` cho khớp; feeder/door open/close chỉ hỏi xác nhận. Cửa: sau `sendMode` set icon lạc quan theo mục tiêu rồi `_reconcileDoorIcon` poll lại `fresh` (~2s) chỉnh icon theo `door_state` THẬT (bắt kịp cả khi lệnh không đạt như ý).
-  - **Icon hội tụ theo trạng thái THẬT khi app mở:** `dashboard_tab._syncShortcutIcon` gọi trong vòng poll 6s (`_refreshStatus`) — mỗi lần đọc được trạng thái thật, đẩy `updateShortcutIcon` cho cửa/quạt cho khớp → icon đúng cả khi thiết bị bị điều khiển từ remote vật lý / app khác. Gọi `updateShortcut` cho id chưa pin là **no-op an toàn** (native `ShortcutManagerCompat.updateShortcuts` chỉ ảnh hưởng shortcut đang tồn tại) nên không cần lưu danh sách pinned; có `_lastShortcutIcon` chặn gọi native lặp khi icon không đổi.
-  - ⚠️ Giới hạn: pinned shortcut là ảnh tĩnh, không badge/text sống; chỉ cập nhật được **khi app đang chạy** (poll dashboard / lúc bấm). App đóng hoàn toàn + điều khiển bằng remote vật lý → icon vẫn cũ tới lần app mở/poll kế. Một số launcher cache icon pinned. iOS quick action vẫn dùng logo app.
+  - Cửa `clkg` KHÔNG báo vị trí ⇒ chạy tới % bằng THỜI GIAN, tuyến tính (`# ponytail` — lệch thì chỉnh %). `plan_door_moves(current, target, open_s, close_s)`: vị trí biết (lệnh open/close cuối đã settle ≥30s, hoặc % backend vừa đặt mà sau đó không ai gửi lệnh khác) → đi thẳng; không biết → về đầu mút gần target (+2s) rồi đi; bước cuối luôn `stop`.
+  - Lệnh đầu gửi ngay (endpoint trả đúng/sai), phần còn lại là task nền `_motions[id]`; **mọi lệnh cửa mới hủy task** (không thì `stop` trễ chặn lệnh mới). Interlock `stop` trước open/close giữ nguyên (`_drive`).
+  - `_positions[id] = (%, lúc stop)` (bộ nhớ, mất khi restart) → `get_device_state` trả `door_state:"partial"`, `position` khi DP `control == stop` không mới hơn lúc mình stop (+5s lệch đồng hồ). Card hiện "Mở N%".
+  - Kịch bản có mode số cho cửa = mở cửa ⇒ cần xác nhận (app) / giọng nói từ chối.
+
+### Kiểm tra lại sau lệnh đóng cửa tự động
+- **Status:** ✅ done
+- **Backend:** `scheduler.execute_schedule_action` (dùng chung bởi scheduler, kịch bản, AI) — `mode close` + connector có `close_and_verify` → `TuyaConnector.close_and_verify`.
+- **Key logic:** sau 10 phút đọc `shadow/properties`: DP `control` có thời điểm ≥ lúc gửi → `close` = xong, khác (người mở/dừng) = **tôn trọng, không đóng đè** (lựa chọn của chủ nhà); DP cũ hơn lúc gửi / offline / Tuya lỗi → gửi lại, tối đa 3 lần cách 10 phút. Task trong bộ nhớ (`_background`, `# ponytail` — restart thì mất). Nút bấm tay không áp. Không cảm biến ⇒ remote RF/vật cản không thấy.
+
+### Bật trong X phút
+- **Status:** ✅ done
+- **Frontend:** chip "Bật trong..." trên card máy bơm (switch) + máy lọc → 15/30/45/60/90 phút → `dashboard_tab._runFor`.
+- **Key logic:** không có endpoint mới — `sendAction(on)` rồi `ScheduleApi.createSchedule(action off, oneShot: true, time = giờ VN (UTC+7, không theo múi giờ máy) của now+X làm tròn LÊN phút, days = thứ của mốc đó)`. Lịch nằm trong DB ⇒ tắt đúng giờ dù app đóng/server restart; hủy bằng cách xóa lịch ở tab Hẹn giờ. Guest không tạo được lịch → snack báo đã bật nhưng không hẹn được giờ tắt.
+
+### ~~Home-screen Shortcut (icon xử lý nhanh)~~
+- **Status:** ❌ đã bỏ (app đã nhanh, không cần). Xóa `shortcut_service/handler.dart`, drawables `ic_*`, gói `quick_actions`, MethodChannel trong `MainActivity.kt`. Icon đã ghim trên điện thoại giờ chỉ mở app — tự gỡ.
 
 ### Home Screen Widget (App Widget)
 - **Status:** ✅ done
@@ -224,7 +237,7 @@
 - **⚠️ Project Supabase của nhà ký token bằng ES256** (Settings → JWT Keys). App dùng **Publishable key** `sb_publishable_...` (thay "anon key" cũ) cho `--dart-define=SUPABASE_ANON_KEY`.
 - **Frontend:** `core/auth_service.dart` · `screens/auth_gate.dart` · `screens/login_screen.dart` · `screens/pending_screen.dart` (+ `OfflineScreen`) · header gắn ở `device_api`/`schedule_api`/`ai_assistant_tab`/`dashboard_tab` · `main.dart` init Supabase trước `runApp` · test `test/auth_service_test.dart`, `test/widget_test.dart`
 - **Key logic:**
-  - **⚠️ Isolate nền là đường hỏng ÂM THẦM của phase này.** `widgetBackgroundCallback` (`@pragma('vm:entry-point')`) và shortcut handler chạy ở **isolate riêng**, nơi `Supabase.instance` chưa từng được khởi tạo ⇒ không lấy được access token ⇒ Home Widget hiện "Không rõ" và nút bấm **không làm gì, không báo lỗi, không crash**. Ba cách sai đã loại: (a) init Supabase trong isolate → hai isolate refresh song song, mà Supabase **xoay vòng refresh token** ⇒ isolate này vô hiệu hóa token của isolate kia, cả nhà bị đăng xuất ngẫu nhiên; (b) cache access token 1 giờ → hỏng mỗi khi bấm widget sau 1 giờ, tức hầu như luôn; (c) bỏ qua → mất 2 tính năng đầu bảng. **Giải:** `POST /api/auth/app-token` cấp JWT dài hạn do backend ký (`iss="smarthome-app"`), lưu SharedPreferences — đọc được ở mọi isolate. Thu hồi = đổi `APP_TOKEN_SECRET`.
+  - **⚠️ Isolate nền là đường hỏng ÂM THẦM của phase này.** `widgetBackgroundCallback` (`@pragma('vm:entry-point')`) chạy ở **isolate riêng**, nơi `Supabase.instance` chưa từng được khởi tạo ⇒ không lấy được access token ⇒ Home Widget hiện "Không rõ" và nút bấm **không làm gì, không báo lỗi, không crash**. Ba cách sai đã loại: (a) init Supabase trong isolate → hai isolate refresh song song, mà Supabase **xoay vòng refresh token** ⇒ isolate này vô hiệu hóa token của isolate kia, cả nhà bị đăng xuất ngẫu nhiên; (b) cache access token 1 giờ → hỏng mỗi khi bấm widget sau 1 giờ, tức hầu như luôn; (c) bỏ qua → mất 2 tính năng đầu bảng. **Giải:** `POST /api/auth/app-token` cấp JWT dài hạn do backend ký (`iss="smarthome-app"`), lưu SharedPreferences — đọc được ở mọi isolate. Thu hồi = đổi `APP_TOKEN_SECRET`.
   - **⚠️ Token cấp lúc xác thực TẮT:** khi đó mọi request là chủ nhà giả (`DEV_USER_ID` + email `ADMIN_EMAILS`), nên app-token xin được cũng mang danh tính đó, sống 10 năm, ký cùng secret. Sau khi bật, `get_current_user` **từ chối app-token có `sub == DEV_USER_ID`** (401) — nếu không, widget của người pending/bị chặn (không xin được token mới để ghi đè) vẫn có toàn quyền chủ nhà. `refreshAppToken()` gặp 401/403 thì xóa token cũ. Bật xác thực KHÔNG cần đổi `APP_TOKEN_SECRET`.
   - Lifespan log `❌` khi xác thực BẬT mà thiếu secret ký app-token (project ES256 không có `SUPABASE_JWT_SECRET` để fallback ⇒ `APP_TOKEN_SECRET` là bắt buộc).
   - `accessToken()` thử Supabase trước (tự refresh khi hết hạn), rồi rơi xuống app-token. Cờ `_supabaseReady` là static của isolate nên ở isolate nền nó false và Supabase bị bỏ qua thay vì ném lỗi.
@@ -273,7 +286,7 @@
   - `run_startup_migrations` chạy cho **cả hai dialect**; DDL tách riêng vì Boolean của SQLite là `INTEGER` còn Postgres là `BOOLEAN` — dùng chung một DDL sẽ lỗi trên Postgres.
   - `verify_schema()` raise kèm tên bảng/cột thiếu → `lifespan` bắt → boot degraded, `/health` trả `db:false`. Không có nó thì schema lệch chỉ lộ ra ở request 500 đầu tiên.
   - `enable_rls()` bật RLS trên Postgres nhưng **không viết policy**: Supabase grant sẵn quyền cho role `anon`/`authenticated` mà anon key nằm ngay trong APK; bật RLS không policy = deny-all, còn backend nối bằng role `postgres` nên bỏ qua RLS và vẫn chạy.
-  - `seed_defaults()` nạp 3 thiết bị nếu bảng `devices` rỗng, **giữ NGUYÊN id** (shortcut đã pin và slot Home Widget lưu theo `brand`+`id`, đổi id là hỏng cả hai mà không báo lỗi). Chỉ chạy khi rỗng ⇒ không ghi đè tên người dùng đã sửa hay thiết bị đã xóa.
+  - `seed_defaults()` nạp 3 thiết bị nếu bảng `devices` rỗng, **giữ NGUYÊN id** (slot Home Widget lưu theo `brand`+`id`, đổi id là hỏng mà không báo lỗi). Chỉ chạy khi rỗng ⇒ không ghi đè tên người dùng đã sửa hay thiết bị đã xóa.
   - ⚠️ Bẫy kết nối: phải dùng chuỗi **Session pooler** của Supabase (IPv4, port 5432). Direct connection chỉ có IPv6 mà Render free không hỗ trợ → `Network is unreachable`.
   - Phase 1a **chỉ đổi chỗ lưu**. Chưa có đăng nhập, chưa có phân quyền, chưa có bảng thành viên/khu vực.
 

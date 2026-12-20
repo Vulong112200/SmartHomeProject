@@ -3,7 +3,7 @@ import os
 import time
 from tuya_connector import TuyaOpenAPI
 from .base_connector import DeviceConnector
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 
 # =========================================================
 # Tên DP (data point) ứng viên cho cửa cuốn/rèm — tùy model Tuya khác nhau.
@@ -35,6 +35,63 @@ _CALL_TIMEOUT_SECONDS = 15
 # Category Tuya của công tắc/ổ cắm bật-tắt đơn (vd. máy bơm tăng áp dùng 'tdq').
 # Thiết bị thuộc các loại này điều khiển bằng DP 'switch_1' thay vì 'control'.
 _SWITCH_CATEGORIES = ("kg", "tdq", "cz", "pc", "dlq")
+
+# Kiểm tra lại sau lệnh ĐÓNG tự động (lịch/kịch bản/giọng nói).
+_VERIFY_CLOSE_DELAY_SECONDS = 600
+_VERIFY_CLOSE_ATTEMPTS = 3
+# Lệch đồng hồ cho phép giữa Render và Tuya khi so thời điểm DP với lúc gửi.
+_CLOCK_SKEW_SECONDS = 5
+# Về đầu mút: chạy thêm chút cho chắc cửa đã chạm hết hành trình.
+_HOMING_EXTRA_SECONDS = 2
+
+
+def _tuya_error(response) -> str:
+    """'Tuya <code>: <msg>' từ response lỗi — để app hiện ĐÚNG nguyên nhân
+    (gói IoT Core hết hạn, hết quota, sai id...) thay vì 'lỗi kết nối' chung chung."""
+    if not isinstance(response, dict):
+        return f"Tuya: phản hồi lạ {response!r}"
+    return f"Tuya {response.get('code', '?')}: {response.get('msg', 'không rõ')}"
+
+
+def plan_door_moves(current: Optional[int], target: int, open_s: float, close_s: float):
+    """
+    Chuỗi bước [(lệnh, giây chờ sau lệnh)] đưa cửa từ `current` (% MỞ; None =
+    không biết) tới `target` (1-99). Không biết vị trí -> về đầu mút gần target
+    trước rồi mới đi. Bước cuối luôn là 'stop'.
+    # ponytail: tuyến tính theo thời gian; trục cuốn không đều thì chỉnh % preset
+    """
+    moves = []
+    if current is None:
+        if target >= 50:
+            moves.append(("open", open_s + _HOMING_EXTRA_SECONDS))
+            current = 100
+        else:
+            moves.append(("close", close_s + _HOMING_EXTRA_SECONDS))
+            current = 0
+    if target > current:
+        moves.append(("open", (target - current) / 100 * open_s))
+    elif target < current:
+        moves.append(("close", (current - target) / 100 * close_s))
+    else:
+        return moves  # đã đúng chỗ (hoặc vừa về đầu mút trùng target — không xảy ra với 1-99)
+    moves.append(("stop", 0))
+    return moves
+
+
+async def _load_door_config(device_id: str) -> Optional[dict]:
+    """door_config của cửa từ DB (None = chưa hiệu chỉnh). Import lười tránh vòng import."""
+    import json
+    from sqlalchemy import select
+    from app.core.database import AsyncSessionLocal
+    from app.models.device import DeviceModel
+
+    try:
+        async with AsyncSessionLocal() as db:
+            raw = await db.scalar(select(DeviceModel.door_config).where(DeviceModel.id == device_id))
+        return json.loads(raw) if raw else None
+    except Exception as e:
+        print(f"[Tuya Door] Lỗi đọc door_config {device_id}: {e}")
+        return None
 
 async def fetch_tuya_logs(call, openapi, device_id: str, log_type: int, start_ms: int, end_ms: int,
                           size: int = 100, ensure=None) -> Optional[list]:
@@ -69,6 +126,13 @@ class TuyaConnector(DeviceConnector):
 
         # device_id -> category Tuya. Loại thiết bị không đổi nên tra 1 lần là đủ.
         self._categories: Dict[str, str] = {}
+        # Lỗi Tuya gần nhất — endpoint điều khiển trả kèm cho app hiển thị.
+        self.last_error: Optional[str] = None
+        # Cửa: task chạy-tới-% đang chạy (lệnh cửa mới hủy nó) và vị trí ước
+        # lượng (% mở, epoch giây lúc gửi stop) do chính backend đặt.
+        self._motions: Dict[str, asyncio.Task] = {}
+        self._positions: Dict[str, Tuple[int, float]] = {}
+        self._background: set = set()
 
     async def _call(self, fn, *args):
         """Client đồng bộ (requests) -> chạy trong thread (không block event loop), có timeout."""
@@ -99,8 +163,11 @@ class TuyaConnector(DeviceConnector):
                 info = await self._call(self.openapi.get, f'/v1.0/devices/{device_id}')
             except Exception as e:
                 print(f"[Tuya] Lỗi tra loại thiết bị {device_id}: {e}")
+                self.last_error = f"Tuya: lỗi kết nối ({e or type(e).__name__})"
                 return None
-            if not info.get('success'):
+            if not isinstance(info, dict) or not info.get('success'):
+                self.last_error = _tuya_error(info)
+                print(f"[Tuya] ❌ Tra loại {device_id} thất bại: {self.last_error}")
                 return None  # không cache: lần sau thử lại
             self._categories[device_id] = str((info.get('result') or {}).get('category', ''))
         return self._categories[device_id] in _SWITCH_CATEGORIES
@@ -109,7 +176,10 @@ class TuyaConnector(DeviceConnector):
         """Công tắc: 1 lần gọi /v1.0/devices/{id} trả cả online lẫn DP switch_1."""
         info = await self._call(self.openapi.get, f'/v1.0/devices/{device_id}')
         result = info.get('result') or {}
-        if not info.get('success') or not result.get('online'):
+        if not info.get('success'):
+            self.last_error = _tuya_error(info)
+            return {"device_id": device_id, "status": "offline", "error": self.last_error}
+        if not result.get('online'):
             return {"device_id": device_id, "status": "offline"}
         dps = {item.get('code'): item.get('value') for item in result.get('status', [])}
         if 'switch_1' not in dps:
@@ -122,7 +192,10 @@ class TuyaConnector(DeviceConnector):
         endpoint = f'/v1.0/iot-03/devices/{device_id}/commands'
         response = await self._call(self.openapi.post, endpoint, commands)
         print(f"[Tuya Switch] Gửi switch_1={on}: {response}")
-        return response.get('success', False)
+        if not response.get('success'):
+            self.last_error = _tuya_error(response)
+            return False
+        return True
 
     async def connect(self) -> bool:
         try:
@@ -140,40 +213,52 @@ class TuyaConnector(DeviceConnector):
             print(f"[Tuya] ❌ Lỗi kết nối Tuya Cloud: {e}")
             return False
 
+    async def _door_shadow(self, device_id: str):
+        """
+        (dps, control, control_ms) từ shadow/properties — có THỜI ĐIỂM mỗi DP, cần
+        để biết lệnh 'control' cuối đã cũ chưa. None = Tuya lỗi.
+        """
+        response = await self._call(
+            self.openapi.get, f'/v2.0/cloud/thing/{device_id}/shadow/properties'
+        )
+        print(f"[Tuya Door] Status raw: {response}")
+        if not isinstance(response, dict) or not response.get('success'):
+            self.last_error = _tuya_error(response)
+            return None
+        props = (response.get('result') or {}).get('properties', [])
+        dps = {item.get('code'): item.get('value') for item in props}
+        control_ms = next((p.get('time') for p in props if p.get('code') == 'control'), None)
+        return dps, str(dps.get('control', '')).lower(), control_ms
+
+    def _estimated_position(self, device_id: str, control: str, control_ms) -> Optional[int]:
+        """% do CHÍNH backend vừa đặt, nếu từ đó tới giờ chưa ai gửi lệnh khác."""
+        est = self._positions.get(device_id)
+        if est is None or control != "stop" or control_ms is None:
+            return None
+        percent, stopped_at = est
+        if control_ms / 1000 > stopped_at + _CLOCK_SKEW_SECONDS:
+            return None  # có lệnh stop mới hơn từ nơi khác -> vị trí không còn biết
+        return percent
+
     async def get_device_state(self, device_id: str) -> Dict[str, Any]:
         """
-        Lấy trạng thái thật của cửa cuốn từ Tuya Cloud.
-        Endpoint: GET /v1.0/iot-03/devices/{id}/status -> list các DP {code, value}.
-        Lưu ý: tên DP tùy thiết bị. In log 1 lần để xác nhận nếu map chưa đúng.
+        Trạng thái thật: công tắc -> ON/OFF; cửa -> door_state + position.
+        Lưu ý: tên DP tùy thiết bị. In log để xác nhận nếu map chưa đúng.
         """
         try:
             await self._ensure_connected()
 
             is_switch = await self._is_switch(device_id)
             if is_switch is None:
-                return {"device_id": device_id, "status": "offline"}
+                return {"device_id": device_id, "status": "offline", "error": self.last_error}
             if is_switch:
                 return await self._switch_state(device_id)
 
-            # shadow/properties trả kèm THỜI ĐIỂM mỗi DP được báo lần cuối — cần để
-            # biết lệnh 'control' cuối đã đủ lâu cho cửa chạy xong hay chưa.
-            # tuya-connector-python là client đồng bộ (requests) -> chạy trong thread
-            # để không block event loop, tránh các request khác xếp hàng nối tiếp.
-            response = await self._call(
-                self.openapi.get, f'/v2.0/cloud/thing/{device_id}/shadow/properties'
-            )
-            print(f"[Tuya Door] Status raw: {response}")
+            shadow = await self._door_shadow(device_id)
+            if shadow is None:
+                return {"device_id": device_id, "status": "offline", "error": self.last_error}
+            dps, control, control_ms = shadow
 
-            if not response.get('success'):
-                return {"device_id": device_id, "status": "offline"}
-
-            # Chuyển list DP thành dict cho dễ tra cứu
-            props = (response.get('result') or {}).get('properties', [])
-            dps = {item.get('code'): item.get('value') for item in props}
-            control_ms = next((p.get('time') for p in props if p.get('code') == 'control'), None)
-
-            # DP điều khiển gần nhất: 'open' | 'close' | 'stop' (chỉ là lệnh cuối)
-            control = str(dps.get('control', '')).lower()
             # Lệnh cuối đã qua đủ thời gian chạy hết hành trình -> coi như cửa đã tới nơi.
             settled = control_ms is not None and time.time() - control_ms / 1000 >= _DOOR_TRAVEL_SECONDS
 
@@ -186,6 +271,9 @@ class TuyaConnector(DeviceConnector):
                         break
                     except (TypeError, ValueError):
                         continue
+            # 1b) Không có cảm biến: vị trí ước lượng sau lệnh chạy-tới-% của backend.
+            if position is None:
+                position = self._estimated_position(device_id, control, control_ms)
 
             # 2) DP tình trạng thật (nếu model báo trực tiếp).
             work_state = ""
@@ -242,20 +330,90 @@ class TuyaConnector(DeviceConnector):
             return False
         return await self.set_mode(device_id, "off" if is_switch else "close")
 
-    async def _send_control(self, device_id: str, value: str):
-        """Gửi 1 lệnh 'control' tới Tuya Cloud và trả về response gốc."""
+    async def _send_control(self, device_id: str, value: str) -> bool:
+        """Gửi 1 lệnh 'control' tới Tuya Cloud."""
         commands = {'commands': [{'code': 'control', 'value': value}]}
-        # ĐƯỜNG DẪN CHUẨN: /v1.0/iot-03/...
         endpoint = f'/v1.0/iot-03/devices/{device_id}/commands'
         response = await self._call(self.openapi.post, endpoint, commands)
         print(f"[Tuya Door] Gửi lệnh {value}: {response}")
-        return response
+        if not isinstance(response, dict) or not response.get('success'):
+            self.last_error = _tuya_error(response)
+            return False
+        return True
+
+    async def _drive(self, device_id: str, value: str) -> bool:
+        """
+        open/close/stop cho cửa. AN TOÀN INTERLOCK: motor đang chạy 1 chiều sẽ
+        KHÔNG nhận lệnh chiều ngược lại cho tới khi chạm đầu mút -> chèn 'stop'
+        trước open/close để lệnh có hiệu lực ngay.
+        """
+        if value in ("open", "close"):
+            await self._send_control(device_id, "stop")
+            await asyncio.sleep(0.4)
+        return await self._send_control(device_id, value)
+
+    def _cancel_motion(self, device_id: str) -> None:
+        task = self._motions.pop(device_id, None)
+        if task and not task.done():
+            task.cancel()  # không thì 'stop' trễ của nó sẽ chặn lệnh mới
+
+    async def _known_position(self, device_id: str) -> Optional[int]:
+        """Vị trí đáng tin để đi thẳng: đầu mút (lệnh cuối đã chạy xong) hoặc % backend đặt."""
+        shadow = await self._door_shadow(device_id)
+        if shadow is None:
+            return None
+        _, control, control_ms = shadow
+        settled = control_ms is not None and time.time() - control_ms / 1000 >= _DOOR_TRAVEL_SECONDS
+        if control == "open" and settled:
+            return 100
+        if control == "close" and settled:
+            return 0
+        return self._estimated_position(device_id, control, control_ms)
+
+    async def _go_to_percent(self, device_id: str, target: int) -> bool:
+        cfg = await _load_door_config(device_id)
+        if not cfg or not cfg.get("open_s") or not cfg.get("close_s"):
+            self.last_error = "Cửa chưa hiệu chỉnh thời gian mở/đóng"
+            return False
+        current = await self._known_position(device_id)
+        moves = plan_door_moves(current, target, float(cfg["open_s"]), float(cfg["close_s"]))
+        print(f"[Tuya Door] Tới {target}% (đang {current}): {moves}")
+        if not moves:
+            return True
+        # Lệnh đầu gửi ngay để trả đúng/sai cho người bấm; phần còn lại chạy nền
+        # (endpoint không giữ HTTP 30-50s).
+        first, wait = moves[0]
+        if not await self._drive(device_id, first):
+            return False
+        self._positions.pop(device_id, None)
+        self._motions[device_id] = asyncio.create_task(
+            self._run_moves(device_id, wait, moves[1:], target)
+        )
+        return True
+
+    async def _run_moves(self, device_id: str, wait: float, rest, target: int) -> None:
+        try:
+            for cmd, next_wait in rest:
+                await asyncio.sleep(wait)
+                if not await self._drive(device_id, cmd):
+                    print(f"[Tuya Door] ❌ Chạy tới {target}% hỏng ở bước {cmd}: {self.last_error}")
+                    return
+                wait = next_wait
+            self._positions[device_id] = (target, time.time())
+        except asyncio.CancelledError:
+            print(f"[Tuya Door] Hủy chạy tới {target}% (có lệnh cửa mới)")
+            raise
+        except Exception as e:
+            print(f"[Tuya Door] Lỗi chạy tới {target}%: {e}")
+        finally:
+            if self._motions.get(device_id) is asyncio.current_task():
+                self._motions.pop(device_id, None)
 
     async def set_mode(self, device_id: str, mode: str) -> bool:
         try:
             await self._ensure_connected()
 
-            mode = mode.lower()
+            mode = str(mode).lower()
             is_switch = await self._is_switch(device_id)
             if is_switch is None:
                 print(f"[Tuya] Không xác định được loại {device_id} -> KHÔNG gửi lệnh {mode}")
@@ -268,21 +426,67 @@ class TuyaConnector(DeviceConnector):
                     return False
                 return await self._send_switch(device_id, mode == "on")
 
-            # Với cửa cuốn, mode là 'open', 'close', 'stop'
-            if mode not in ("open", "close", "stop"):
+            # Cửa: open | close | stop | "1".."99" (% mở, cần đã hiệu chỉnh).
+            percent = int(mode) if mode.isdigit() and 1 <= int(mode) <= 99 else None
+            if mode not in ("open", "close", "stop") and percent is None:
                 print(f"[Tuya Door] Bỏ qua mode không hợp lệ cho cửa: {mode}")
                 return False
 
-            # AN TOÀN INTERLOCK: motor cửa cuốn nếu đang chạy 1 chiều mà nhận
-            # lệnh chiều ngược lại có thể xung đột/kẹt. Chèn 1 lệnh 'stop' trước
-            # rồi mới gửi 'open'/'close' để lệnh chạy đúng ý người dùng.
-            # Không áp dụng khi mode == 'stop' (tránh gửi thừa/đệ quy).
-            if mode in ("open", "close"):
-                await self._send_control(device_id, "stop")
-                await asyncio.sleep(0.4)
-
-            response = await self._send_control(device_id, mode)
-            return response.get('success', False)
+            self._cancel_motion(device_id)
+            if percent is not None:
+                return await self._go_to_percent(device_id, percent)
+            self._positions.pop(device_id, None)
+            return await self._drive(device_id, mode)
         except Exception as e:
             print(f"[Tuya Door] Lỗi: {e}")
+            self.last_error = f"Tuya: lỗi kết nối ({e or type(e).__name__})"
             return False
+
+    async def close_and_verify(self, device_id: str) -> bool:
+        """
+        Đóng cửa cho đường TỰ ĐỘNG (lịch, kịch bản, giọng nói) + kiểm tra lại sau
+        10 phút. Công tắc/không rõ loại -> chỉ là set_mode thường.
+        # ponytail: task trong bộ nhớ — Render restart giữa chừng thì mất lần kiểm tra; cần bền thì lưu DB
+        """
+        sent_at = time.time()
+        ok = await self.set_mode(device_id, "close")
+        if await self._is_switch(device_id) is False:
+            # Giữ tham chiếu: task không ai giữ có thể bị GC giữa chừng.
+            task = asyncio.create_task(self._verify_closed(device_id, sent_at))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+        return ok
+
+    async def _verify_closed(self, device_id: str, sent_at: float,
+                             delay: float = _VERIFY_CLOSE_DELAY_SECONDS,
+                             attempts: int = _VERIFY_CLOSE_ATTEMPTS) -> None:
+        """
+        KHÔNG đóng đè lên người: cloud có lệnh mới hơn lệnh đóng của mình (ai đó
+        cố ý mở/dừng) -> tôn trọng. Chỉ gửi lại khi lệnh đóng CHƯA tới (DP cũ hơn
+        lúc gửi, thiết bị offline, Tuya lỗi). Thiết bị không có cảm biến: remote RF
+        và vật cản cloud không thấy được.
+        """
+        try:
+            for attempt in range(attempts + 1):
+                await asyncio.sleep(delay)
+                shadow = None
+                try:
+                    shadow = await self._door_shadow(device_id)
+                except Exception as e:
+                    print(f"[Tuya Door] Kiểm tra đóng: lỗi đọc {e}")
+                if shadow is not None:
+                    _, control, control_ms = shadow
+                    if control_ms is not None and control_ms / 1000 >= sent_at - _CLOCK_SKEW_SECONDS:
+                        if control == "close":
+                            print(f"[Tuya Door] ✅ Kiểm tra đóng {device_id}: đã nhận lệnh đóng")
+                        else:
+                            print(f"[Tuya Door] Kiểm tra đóng {device_id}: có người '{control}' sau đó -> không đóng đè")
+                        return
+                if attempt == attempts:
+                    print(f"[Tuya Door] ❌ Kiểm tra đóng {device_id}: gửi lại {attempts} lần vẫn chưa tới — bỏ cuộc")
+                    return
+                print(f"[Tuya Door] ⚠️ Kiểm tra đóng {device_id}: lệnh chưa tới -> gửi lại ({attempt + 1}/{attempts})")
+                sent_at = time.time()
+                await self.set_mode(device_id, "close")
+        except Exception as e:
+            print(f"[Tuya Door] Lỗi kiểm tra đóng {device_id}: {e}")

@@ -31,6 +31,11 @@ class DeviceModel(Base):
     # NULL = để client tự suy từ tên như cũ (core/device_type.dart).
     category = Column(String, nullable=True)
 
+    # Chỉ cửa cuốn: JSON {"open_s", "close_s", "presets": [{"name", "percent"}]}
+    # — thời gian chạy hết hành trình (đo ở màn Hiệu chỉnh cửa) + các mức % mở
+    # tùy chọn. NULL = chưa hiệu chỉnh -> không chạy tới % được.
+    door_config = Column(String, nullable=True)
+
 
 # Loại thiết bị hợp lệ — khớp enum DeviceType phía client (core/device_type.dart).
 # Thêm loại mới thì phải sửa CẢ HAI nơi, nếu không app coi là "unknown".

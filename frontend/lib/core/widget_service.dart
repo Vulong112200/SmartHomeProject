@@ -3,7 +3,14 @@ import 'package:home_widget/home_widget.dart';
 import 'device_api.dart';
 import 'device_status.dart';
 import 'device_type.dart';
-import 'shortcut_service.dart';
+
+/// Loại nút trên widget. GIỮ NGUYÊN chuỗi: URI `smarthome://action?type=...` của
+/// widget đã đặt trên màn hình chính đang mang các giá trị này.
+class _WidgetAction {
+  static const String purifierCycle = 'purifier_cycle';
+  static const String feederFeed = 'feeder_feed';
+  static const String doorToggle = 'door_toggle';
+}
 
 /// Tên đầy đủ của AppWidgetProvider phía Android (khớp package + class).
 const String _androidWidgetProvider = 'com.example.frontend.SmartHomeWidgetProvider';
@@ -76,18 +83,18 @@ class WidgetService {
 
   static Future<void> _performAction(String type, String brand, String id) async {
     switch (type) {
-      case ShortcutType.purifierCycle:
+      case _WidgetAction.purifierCycle:
         final s = await DeviceApi.fetchStatus(brand, id);
         final step = PurifierCycle.next(PurifierCycle.indexFromStatus(s));
         await PurifierCycle.apply(brand, id, step, via: 'widget');
         break;
-      case ShortcutType.doorToggle:
+      case _WidgetAction.doorToggle:
         final s = await DeviceApi.fetchStatus(brand, id);
         final ds = '${s?['door_state']}'.toLowerCase();
         final closed = ds == 'closed' || ds == 'closing';
         await DeviceApi.sendMode(brand, id, closed ? 'open' : 'close', via: 'widget');
         break;
-      case ShortcutType.feederFeed:
+      case _WidgetAction.feederFeed:
         await DeviceApi.sendMode(brand, id, '1', via: 'widget');
         break;
     }
@@ -104,7 +111,7 @@ class WidgetService {
     // Chỉ nối thêm TEXT — layout native của widget không đổi.
     final air = airQualityOf(s);
     final label = air == null ? base : '$base • PM2.5 ${air.pm25}';
-    await _saveSlot('p', name, label, ShortcutType.purifierCycle, brand, id);
+    await _saveSlot('p', name, label, _WidgetAction.purifierCycle, brand, id);
   }
 
   static Future<void> _fillCurtain(String brand, String id, String name) async {
@@ -119,7 +126,7 @@ class WidgetService {
       'partial': 'Mở một phần',
     };
     final label = s == null ? 'Không rõ' : (map[ds] ?? 'Không rõ');
-    await _saveSlot('c', name, label, ShortcutType.doorToggle, brand, id);
+    await _saveSlot('c', name, label, _WidgetAction.doorToggle, brand, id);
   }
 
   static Future<void> _fillFeeder(String brand, String id, String name) async {
@@ -129,7 +136,7 @@ class WidgetService {
     final label = s == null
         ? 'Không rõ'
         : (!online ? 'Mất kết nối' : (feeding ? 'Đang nhả hạt...' : 'Sẵn sàng'));
-    await _saveSlot('f', name, label, ShortcutType.feederFeed, brand, id);
+    await _saveSlot('f', name, label, _WidgetAction.feederFeed, brand, id);
   }
 
   static Future<void> _saveSlot(

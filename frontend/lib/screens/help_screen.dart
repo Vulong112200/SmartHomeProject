@@ -18,7 +18,9 @@ const List<HelpTopic> helpTopics = [
   HelpTopic(Icons.touch_app_outlined, 'Điều khiển thiết bị', [
     'Tab Home hiện mọi thiết bị bạn được dùng, kèm trạng thái thật (tự cập nhật khi app đang mở).',
     'Máy lọc: bấm Thấp / TB / Cao / Auto / Sleep. Công tắc gạt để bật/tắt.',
-    'Cửa cuốn: Mở / Dừng / Đóng. Máy bơm: gạt công tắc. Máy cho ăn: chọn số phần.',
+    'Cửa cuốn: Mở / Dừng / Đóng, hoặc chọn mức mở (vd "Mở nửa 50%"). Máy bơm: gạt công tắc. Máy cho ăn: chọn số phần.',
+    'Máy bơm / máy lọc: bấm "Bật trong..." chọn 15-90 phút — máy bật ngay và tự tắt đúng giờ (lịch hiện ở tab Hẹn giờ, xóa ở đó để hủy).',
+    'Lệnh lỗi sẽ hiện rõ lý do, ví dụ "Tuya 28841004: ..." = gói Tuya Cloud hết hạn, cần gia hạn ở iot.tuya.com.',
     'Kéo biểu tượng ⋮⋮ bên phải thẻ để sắp xếp lại (chỉ khi đang xem "Tất cả").',
     'Kéo màn hình xuống để tải lại.',
   ]),
@@ -66,10 +68,9 @@ const List<HelpTopic> helpTopics = [
     '"Tắt hết" chỉ tắt máy lọc và máy bơm — không đụng cửa và máy cho ăn.',
     'Trợ lý đọc to kết quả; tắt ở Hồ sơ → Trợ lý giọng nói.',
   ]),
-  HelpTopic(Icons.widgets_outlined, 'Widget & icon nhanh ngoài màn hình chính', [
+  HelpTopic(Icons.widgets_outlined, 'Widget ngoài màn hình chính', [
     'Giữ lâu màn hình chính điện thoại → Tiện ích (Widgets) → SmartHome Hub để thêm widget trạng thái.',
     'Widget tự làm mới khoảng 15 phút/lần khi app đóng; bấm ↻ để làm mới ngay.',
-    'Trên thẻ thiết bị, bấm "Tạo icon xử lý nhanh" để có nút điều khiển ngay ngoài màn hình chính.',
   ]),
   HelpTopic(Icons.history, 'Lịch sử điều khiển', [
     'Bấm vào tên/ảnh của bạn ở góc trên → "Lịch sử điều khiển".',
@@ -89,6 +90,13 @@ const List<HelpTopic> helpTopics = [
     'Trẻ em: chỉ dùng thiết bị trong khu được cấp; sửa được lịch của chính mình.',
     'Khách: chỉ dùng thiết bị trong khu được cấp, không tạo lịch.',
   ]),
+  HelpTopic(Icons.blinds_outlined, 'Cửa cuốn: mở theo % (chủ nhà)', [
+    'Trên thẻ cửa bấm "Hiệu chỉnh mở %". Đóng hết cửa, bấm "Đo MỞ" rồi bấm lại đúng lúc cửa mở hết; làm tương tự với "Đo ĐÓNG".',
+    'Thêm các mức mở theo nhu cầu, ví dụ "Mở nửa" 50%, "Hé sáng" 10% (đóng gần hết, vẫn có ánh sáng). Các mức này dùng được cả trong Hẹn giờ và Kịch bản.',
+    'Cửa không có cảm biến vị trí nên % là ước lượng theo thời gian; lệch thì chỉnh % hoặc đo lại.',
+    'Lịch / kịch bản đóng cửa tự kiểm tra lại sau 10 phút: lệnh chưa tới (mất mạng, thiết bị offline) thì gửi lại, tối đa 3 lần. Nếu có người cố ý mở cửa sau đó thì KHÔNG đóng đè.',
+    'Bấm remote RF thì máy chủ không biết — trạng thái và % có thể sai cho tới lệnh kế tiếp.',
+  ], adminOnly: true),
   HelpTopic(Icons.admin_panel_settings_outlined, 'Quản trị nhà (chủ nhà)', [
     'Người mới tự đăng ký trong app. Vào Quản trị nhà → Thành viên, tìm theo tên/email rồi bấm "Thêm vào nhà" và chọn vai, khu.',
     'Bấm vào một thành viên để đổi vai, cấp khu, đưa ra khỏi nhà hoặc chặn.',

@@ -39,7 +39,7 @@ backend/
 │   └── services/
 │       ├── base_connector.py       # Lớp trừu tượng: connect/turn_on/turn_off/get_device_state (+set_mode tùy chọn)
 │       ├── connector_manager.py    # device_manager: register_connector / get_connector theo brand; register_default_connectors() (Tuya/VeSync/Rojeco — dùng chung API + worker)
-│       ├── tuya_connector.py       # Tuya Cloud — cửa cuốn (control open/close/stop; trạng thái từ shadow/properties có thời điểm) + công tắc (switch_1, tự nhận theo category Tuya); credential từ env
+\1 + chạy tới % theo thời gian plan_door_moves, close_and_verify, last_error; trạng thái từ shadow/properties có thời điểm) + công tắc (switch_1, tự nhận theo category Tuya); credential từ env
 │       ├── vesync_connector.py     # VeSync — máy lọc khí (mode, speed + pm25/air_quality/filter_life từ cảm biến của máy)
 │       ├── rojeco_connector.py     # Rojeco — máy cho ăn: state = online + feed_state + last_feed (feed_report); credential từ env
 │       ├── floor_plan.py           # Sơ đồ 2D thuần dữ liệu: DEFAULT_LAYOUT (2 phòng kích thước thật), sanitize_layout (400 khi hình học sai, bỏ thiết bị lạ, kẹp tọa độ), parse_stored, visible_layout (lọc thiết bị theo quyền)
@@ -95,7 +95,8 @@ backend/
 │   ├── test_floor_plan.py          # sơ đồ: mặc định đúng kích thước, chỉ chủ nhà PUT, kid chỉ thấy thiết bị khu mình, validate hình học, layout hỏng → mặc định, DB cũ được tạo bảng
 │   ├── test_realtime.py            # ConnectionManager: phát khi đổi, bản cũ về muộn bị bỏ, offline/online, lọc quyền, kết nối lỗi không lan, lệnh lỗi không phát, heartbeat, watcher + household.realtime_audience
 │   ├── test_realtime_ws.py         # /ws qua ASGI thật (cùng loop với HTTP): auth 4401/4403/4429/1013, app/trợ lý/kịch bản/lịch/scheduler → sự kiện đúng người, chặn → ngắt, app cũ chỉ echo
-│   └── test_rojeco_state.py        # pytest map online/feed_state/feed_report -> trạng thái máy cho ăn (stub openapi, không gọi mạng)
+│   ├── test_door_motion.py         # plan_door_moves, chạy tới %/hủy khi có lệnh mới, kiểm tra đóng không đè, PATCH door_config, lỗi Tuya ra app
+\1        # pytest map online/feed_state/feed_report -> trạng thái máy cho ăn (stub openapi, không gọi mạng)
 ├── .env                            # Credential thật (VESYNC_*, TUYA_*, OPENROUTER_API_KEY, DATABASE_URL,
 │                                   # SUPABASE_JWT_SECRET, ADMIN_EMAILS, AUTH_DISABLED) — gitignored
 ├── .env.example                    # Mẫu biến môi trường (có DATABASE_URL + ghi chú bẫy Session pooler)
@@ -119,7 +120,7 @@ backend/
 frontend/
 ├── supabase.example.json       # mẫu khóa Supabase cho build (--dart-define-from-file); bản thật supabase.json gitignore
 ├── lib/
-│   ├── main.dart                   # Entry: khởi động app, đăng ký ShortcutHandler, MaterialApp + appNavigatorKey, 4 tab (Home/Sơ đồ/AI/Hẹn giờ) + isVisible cho Dashboard và Sơ đồ
+│   ├── main.dart                   \1, MaterialApp, 4 tab (Home/Sơ đồ/AI/Hẹn giờ) + isVisible cho Dashboard và Sơ đồ
 │   ├── core/
 │   │   ├── config.dart             # AppConfig: baseUrl / wsUrl / timeout — nơi DUY NHẤT khai báo địa chỉ backend
 │   │   │                           # + supabaseUrl/anonKey qua --dart-define; authEnabled=false ⇒ app bỏ qua đăng nhập
@@ -129,10 +130,10 @@ frontend/
 │   │   ├── api_http.dart           # ApiHttp.client: http.Client DÙNG CHUNG (keep-alive) cho fetchMe/DeviceApi/SceneApi — test thay MockClient
 │   │   ├── startup_cache.dart      # StartupCache: hồ sơ/thiết bị/kịch bản lần trước (SharedPreferences, kèm user_id) để mở app hiện ngay;
 │   │   │                           # KHÔNG cache trạng thái sống; clear() khi signOut/handleUnauthorized
-│   │   ├── device_api.dart         # HTTP client: fetchDevices / fetchStatus (+ fetchStatusStamped kèm read_at_ms) / sendMode / sendAction (+ via) + PurifierCycle
+│   │   ├── device_api.dart         \1 — trả String? lý do lỗi (null = OK) + PurifierCycle
 │   │   ├── floor_plan.dart         # FloorPlan/PlanRoom/PlanDoor/DevicePlacement (bất biến, mét) + thao tác sửa (kéo/hút/kẹp) + PlanGeometry (mét↔px, 1 tỷ lệ chung) + FloorPlanApi (GET/PUT /api/floor-plan)
 │   │   ├── device_status.dart      # Diễn giải /status: describeDeviceStatus (active/idle/moving/offline/unknown + nhãn), currentActionKey, statusConfirms, needsPolling, AirQuality/airQualityOf (PM2.5 — nơi duy nhất)
-│   │   ├── device_type.dart        # deviceTypeOf(name, category:): category backend thắng, fallback suy từ tên; deviceCategoryLabels (nơi duy nhất)
+│   │   ├── device_type.dart        # deviceTypeOf(name, category:): category backend thắng, fallback suy từ tên; deviceCategoryLabels (nơi duy nhất); DoorPreset/doorConfigOf/doorPresetsOf; deviceActionOptions(type, presets:)
 │   │   ├── history_api.dart        # HistoryEntry + HistorySource (nơi duy nhất map nguồn → nhãn/icon) + HistoryApi.fetch (timeout 20s)
 │   │   ├── scene_api.dart          # Scene (elseActions, autoEnabled/autoIntervalMin/autoState/autoLastDetail)/SceneAction/SceneCondition(s) (time/device/air) + SceneApi:
 │   │   │                           # fetch/save/delete/run (SceneRunResult.fromResponse — status success|skipped, elseBranch)
@@ -143,8 +144,6 @@ frontend/
 │   │   ├── schedule_api.dart       # Schedule model + ScheduleApi: fetch/create/update/delete/runNow (/api/schedules)
 │   │   ├── device_order.dart       # DeviceOrder.apply (sắp theo id) + DeviceOrderSync (debounce 2s, thử lại, bản chờ lưu SharedPreferences) → PATCH /api/me sort_order; cục bộ device_order_v1 khi chưa bật đăng nhập
 │   │   ├── widget_service.dart      # Đẩy trạng thái lên App Widget + callback nền xử lý nút widget (home_widget)
-│   │   ├── shortcut_service.dart   # Singleton: MethodChannel 'smarthome/shortcuts' ↔ Android; quick_actions iOS; pin/update/consume action
-│   │   ├── shortcut_handler.dart   # Điều phối khi bấm shortcut (purifier cycle / door toggle / feeder); ShortcutIcons map trạng thái→drawable; appNavigatorKey
 │   │   ├── realtime_service.dart   # RealtimeService.instance: MỘT kết nối /ws (auth frame đầu, live sau connection.ready, pong, backoff 1s→60s ±20%,
 │   │   │                           # 4401/4403/4429 chờ 5 phút, watchdog im lặng 70s), DeviceEvent, eventsFor(id), isFresherStatus; RealtimeTransport để test thay
 │   │   └── websocket_provider.dart # Lớp Riverpod MỎNG trên RealtimeService (huy hiệu "Live" tab Trợ lý) — không mở kết nối riêng
@@ -161,7 +160,7 @@ frontend/
 │   │   │   ├── plan_device.dart          # PlanDevice, DeviceLive (trạng thái sống/lệnh), DeviceMarker (icon theo trạng thái), icon/màu theo loại
 │   │   │   ├── device_control_sheet.dart # Bottom sheet điều khiển 1 thiết bị (deviceActionOptions), hiện kết quả lệnh
 │   │   │   └── plan_edit_sheets.dart     # Bảng sửa: phòng (thêm cửa, kích thước), cửa (bề rộng/xóa), bỏ thiết bị, chọn phòng
-│   │   ├── dashboard_tab.dart      # UI danh sách thiết bị, nút điều khiển + nút "Tạo icon xử lý nhanh"; thẻ nghe eventsFor(id) của /ws, poll 6s CHỈ khi /ws không live (dự phòng), pause theo isVisible/lifecycle, chặn bản đọc cũ (read_at_ms)
+\1, chip preset % cửa + ⚙ hiệu chỉnh (chủ nhà), \"Bật trong...\" (bơm/lọc), poll dự phòng Tuya 30s; thẻ nghe eventsFor(id) của /ws, poll 6s CHỈ khi /ws không live (dự phòng), pause theo isVisible/lifecycle, chặn bản đọc cũ (read_at_ms)
 │   │   ├── ai_assistant_tab.dart   # Trợ lý giọng nói (speech-to-text → /api/ai/parse)
 │   │   ├── schedule_tab.dart       # Tab Hẹn giờ: danh sách lịch + form thêm/sửa (bottom sheet)
 │   │   ├── forgot_password_screen.dart # Quên mật khẩu: email -> mã OTP (verifyOTP recovery) -> mật khẩu mới
@@ -178,14 +177,11 @@ frontend/
 │       ├── app_colors.dart         # AppPalette (ThemeExtension) dark = màu gốc + light; đọc qua context.palette
 │       └── app_theme.dart          # lightTheme + darkTheme (gắn AppPalette)
 └── android/app/src/main/
-    ├── kotlin/com/example/frontend/MainActivity.kt              # MethodChannel: pinShortcut/updateShortcut/getInitialAction; buildShortcut + resolveIcon
+    ├── kotlin/com/example/frontend/MainActivity.kt              # FlutterActivity trống (shortcut đã bỏ)
     ├── kotlin/com/example/frontend/WidgetRefreshWorker.kt       # WorkManager 15 phút: bắn smarthome://refresh để widget tự làm mới khi app đóng
     ├── kotlin/com/example/frontend/SmartHomeWidgetProvider.kt   # AppWidgetProvider: render 3 khe thiết bị, gắn HomeWidgetBackgroundIntent cho nút
     ├── AndroidManifest.xml                            # launcher_icon; MainActivity singleTop; đăng ký widget provider + home_widget receiver/service
     └── res/
-        ├── drawable/ic_purifier_{off,on,low,med,high,auto,sleep}.xml  # icon máy lọc theo trạng thái (vector)
-        ├── drawable/ic_door_{open,closed}.xml                         # icon cửa cuốn theo trạng thái (vector)
-        ├── drawable/ic_feeder.xml                                     # icon máy cho ăn (vector)
         ├── drawable/widget_background.xml, widget_button_bg.xml       # nền widget + nền nút
         ├── layout/smart_home_widget.xml                              # layout App Widget (header + 3 khe device)
         ├── xml/smart_home_widget_info.xml                            # khai báo appwidget-provider

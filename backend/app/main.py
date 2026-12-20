@@ -16,7 +16,7 @@ load_dotenv()
 
 from types import SimpleNamespace
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -257,11 +257,24 @@ async def _release(db: AsyncSession) -> None:
 # =========================================================
 # API - Get Devices
 # =========================================================
+class DoorPreset(BaseModel):
+    name: str = Field(min_length=1, max_length=30)
+    percent: int = Field(ge=1, le=99)  # % MỞ; 0/100 đã là nút Đóng/Mở
+
+
+class DoorConfig(BaseModel):
+    """Cửa cuốn theo %: thời gian chạy hết hành trình (giây) + mức mở tùy chọn."""
+    open_s: float = Field(ge=3, le=120)
+    close_s: float = Field(ge=3, le=120)
+    presets: list[DoorPreset] = Field(default_factory=list, max_length=8)
+
+
 class DeviceUpdate(BaseModel):
     """PATCH /api/devices/{id} — chỉ field nào gửi mới được sửa (exclude_unset)."""
     name: str | None = None
     zone_id: int | None = None   # null tường minh = đưa về "hộp thư đến"
     category: str | None = None
+    door_config: DoorConfig | None = None  # null tường minh = bỏ hiệu chỉnh
 
 
 class ZoneCreate(BaseModel):
@@ -306,6 +319,7 @@ def _device_to_dict(d: DeviceModel, zone: ZoneModel | None = None) -> dict:
         "zone_name": zone.name if zone else None,
         "zone_shared": bool(zone.is_shared) if zone else False,
         "category": d.category,
+        "door_config": json.loads(d.door_config) if d.door_config else None,
     }
 
 
@@ -384,6 +398,9 @@ async def update_device(
             status.HTTP_400_BAD_REQUEST, f"Loại không hợp lệ. Hợp lệ: {list(DEVICE_CATEGORIES)}"
         )
 
+    if "door_config" in fields:
+        fields["door_config"] = json.dumps(fields["door_config"], ensure_ascii=False) \
+            if fields["door_config"] is not None else None
     for key, value in fields.items():
         setattr(device, key, value)
     await db.commit()
@@ -549,6 +566,8 @@ async def test_control(
     await _release(db)  # không giữ kết nối DB trong lúc chờ cloud
     try:
         connector = device_manager.get_connector(brand)
+        if hasattr(connector, "last_error"):
+            connector.last_error = None  # không trả nhầm lỗi của lệnh trước
         if action == "on":
             ok = await connector.turn_on(device_id)
         else:
@@ -556,8 +575,9 @@ async def test_control(
         _cache_invalidate(brand, device_id)
         await _log_control(device, action, None, via, member, ok)
         if not ok:
-            logger.warning(f"Lệnh {action} cho {device_id} qua {brand} không thành công")
-            return {"status": "error", "message": f"Thiết bị {device_id} không nhận lệnh {action}"}
+            reason = getattr(connector, "last_error", None)
+            logger.warning(f"Lệnh {action} cho {device_id} qua {brand} không thành công: {reason}")
+            return {"status": "error", "message": reason or f"Thiết bị không nhận lệnh {action}"}
         logger.info(f"Đã thực hiện lệnh {action} cho thiết bị {device_id} qua {brand}")
         return {"status": "success", "message": f"Đã {action} thiết bị {device_id} ({brand})"}
     except Exception as e:
@@ -581,12 +601,15 @@ async def test_control_mode(
     try:
         connector = device_manager.get_connector(brand)
         if hasattr(connector, 'set_mode'):
+            if hasattr(connector, "last_error"):
+                connector.last_error = None  # không trả nhầm lỗi của lệnh trước
             ok = await connector.set_mode(device_id, mode)
             _cache_invalidate(brand, device_id)
             await _log_control(device, "mode", mode, via, member, ok)
             if not ok:
-                logger.warning(f"Đổi chế độ {mode} cho {device_id} qua {brand} không thành công")
-                return {"status": "error", "message": f"Thiết bị không nhận chế độ {mode}"}
+                reason = getattr(connector, "last_error", None)
+                logger.warning(f"Đổi chế độ {mode} cho {device_id} qua {brand} không thành công: {reason}")
+                return {"status": "error", "message": reason or f"Thiết bị không nhận chế độ {mode}"}
             logger.info(f"Đã chuyển chế độ {mode} cho thiết bị {device_id} qua {brand}")
             return {"status": "success", "message": f"Đã chuyển sang chế độ {mode}"}
         else:
@@ -762,7 +785,9 @@ async def parse_voice_command(
     if scene is not None:
         devices_by_id = {d.id: d for d in devices}
         opens_door = any(
-            a.get("action_value") == "open" and a.get("device_id") in devices_by_id
+            # Mở theo % ("1".."99") cũng là mở cửa.
+            (a.get("action_value") == "open" or str(a.get("action_value") or "").isdigit())
+            and a.get("device_id") in devices_by_id
             and device_kind(devices_by_id[a["device_id"]]) == "curtain"
             # Cả hai nhánh: nhánh NGƯỢC LẠI cũng có thể là "mở cửa".
             for a in _load_actions(scene.actions) + _load_actions(scene.else_actions)

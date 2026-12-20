@@ -49,8 +49,31 @@ class DeviceActionOption {
   String get key => '$actionType:${actionValue ?? ''}';
 }
 
-/// Danh sách hành động khả dụng theo loại thiết bị.
-List<DeviceActionOption> deviceActionOptions(DeviceType type) {
+/// Mức mở tùy chọn của cửa (chủ nhà đặt ở màn Hiệu chỉnh cửa).
+class DoorPreset {
+  final String name;
+  final int percent; // % MỞ, 1-99
+  const DoorPreset(this.name, this.percent);
+}
+
+/// door_config của thiết bị (từ /api/devices); null = cửa chưa hiệu chỉnh.
+Map<String, dynamic>? doorConfigOf(Map device) {
+  final c = device['door_config'];
+  return c is Map ? Map<String, dynamic>.from(c) : null;
+}
+
+/// Preset của cửa; rỗng nếu chưa hiệu chỉnh (không chạy tới % được).
+List<DoorPreset> doorPresetsOf(Map device) {
+  final presets = doorConfigOf(device)?['presets'];
+  if (presets is! List) return const [];
+  return [
+    for (final p in presets)
+      if (p is Map) DoorPreset('${p['name']}', (p['percent'] as num).toInt()),
+  ];
+}
+
+/// Danh sách hành động khả dụng theo loại thiết bị. Cửa có thêm các preset %.
+List<DeviceActionOption> deviceActionOptions(DeviceType type, {List<DoorPreset> presets = const []}) {
   switch (type) {
     case DeviceType.airPurifier:
       return const [
@@ -63,10 +86,11 @@ List<DeviceActionOption> deviceActionOptions(DeviceType type) {
         DeviceActionOption('Lọc Ngủ', 'mode', 'sleep'),
       ];
     case DeviceType.curtain:
-      return const [
-        DeviceActionOption('Mở cửa', 'mode', 'open'),
-        DeviceActionOption('Đóng cửa', 'mode', 'close'),
-        DeviceActionOption('Dừng cửa', 'mode', 'stop'),
+      return [
+        const DeviceActionOption('Mở cửa', 'mode', 'open'),
+        const DeviceActionOption('Đóng cửa', 'mode', 'close'),
+        const DeviceActionOption('Dừng cửa', 'mode', 'stop'),
+        for (final p in presets) DeviceActionOption('${p.name} (${p.percent}%)', 'mode', '${p.percent}'),
       ];
     case DeviceType.feeder:
       return const [
@@ -107,6 +131,8 @@ String deviceActionLabel(String actionType, String? actionValue, DeviceType type
       return opt.label;
     }
   }
+  // Cửa chạy tới % (preset đã đổi tên/xóa vẫn hiện được).
+  if (type == DeviceType.curtain && int.tryParse(actionValue ?? '') != null) return 'Mở $actionValue%';
   // Fallback khi loại thiết bị không xác định được từ tên.
   if (actionType == 'on') return 'Bật';
   if (actionType == 'off') return 'Tắt';

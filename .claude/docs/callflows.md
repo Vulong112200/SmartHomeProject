@@ -2,32 +2,38 @@
 
 > Cập nhật qua `/sync-docs`. Mô tả chuỗi UI → service → backend → connector → thiết bị → response.
 
-## 1. Tạo & bấm Shortcut thiết bị (Android)
+## 1. Cửa cuốn chạy tới % (preset)
 
-**Tạo shortcut:**
 ```
-dashboard_tab.dart: _buildShortcutButton (iconRes = ShortcutIcons.<type>(state))
-  → _createShortcut → ShortcutService.pinShortcut(action, label, iconRes)
-    → MethodChannel 'smarthome/shortcuts'.invokeMethod('pinShortcut', {id, labels, iconRes, ...action})
-      → MainActivity.buildShortcut: tạo ShortcutInfoCompat
-           Intent(ACTION_VIEW → MainActivity) + extras(type/brand/deviceId/deviceName)
-           setIcon(resolveIcon(iconRes))   # tra drawable theo tên; thiếu → launcher_icon
-        → ShortcutManagerCompat.requestPinShortcut  # hệ thống hỏi "thêm vào màn hình chính"
+dashboard_tab: chip preset "Mở nửa 50%" → _sendMode → DeviceApi.sendMode(brand, id, "50")
+  → GET /api/test-control/tuya/{id}/mode?mode=50 (lịch/kịch bản: execute_schedule_action → set_mode)
+  → TuyaConnector.set_mode: _is_switch==False, "50" ∈ 1..99
+      → _cancel_motion(id)                         # hủy lần chạy-tới-% trước, nếu còn
+      → _go_to_percent: _load_door_config (DB) — None → last_error "Cửa chưa hiệu chỉnh..." → False
+          → _known_position: shadow DP control (đã settle → 0/100) | _positions (do mình đặt) | None
+          → plan_door_moves → vd [("open", 12s), ("stop", 0)]  hoặc về đầu mút trước khi None
+          → _drive(lệnh đầu) (stop interlock + control)  → trả True cho người bấm
+          → task nền _run_moves: sleep → _drive(stop) → _positions[id] = (50, now)
+  ← status sau đó: door_state "partial", position 50 → card "Mở 50%"
 ```
 
-**Bấm shortcut trên màn hình chính:**
+**Đóng cửa tự động có kiểm tra** (lịch / kịch bản / giọng nói):
 ```
-Launch MainActivity với intent extras
-  ├─ cold start: getInitialAction → ShortcutService._consumeInitialAction
-  └─ đang chạy: onNewIntent → invokeMethod('onShortcutAction', map)
-    → ShortcutService._dispatch → ShortcutHandler.handle(action)  (switch theo action.type)
-      ├─ purifierCycle: fetchStatus → PurifierCycle.next → apply(/mode) → updateShortcutIcon(step)
-      ├─ doorToggle:    fetchStatus → hỏi chiều ngược → sendMode(open/close) → updateShortcutIcon(icon lạc quan)
-      │                    → _reconcileDoorIcon: chờ ~2s → fetchStatus(fresh) → updateShortcutIcon(door_state THẬT)
-      ├─ doorOpen/doorClose/feederFeed: _confirm dialog → DeviceApi.sendMode
-      └─ updateShortcutIcon → MethodChannel 'updateShortcut' → ShortcutManagerCompat.updateShortcuts
+execute_schedule_action(mode close) → connector.close_and_verify(id)
+  → set_mode(close) + task _verify_closed(sent_at):
+      ×(tối đa 3 lần gửi lại) sleep 10 phút → _door_shadow
+        ├─ DP control mới hơn sent_at & == close → xong
+        ├─ DP control mới hơn sent_at & != close → có người mở/dừng → KHÔNG đóng đè
+        └─ DP cũ hơn sent_at / offline / lỗi    → set_mode(close) lại, sent_at = now
 ```
-Ghi chú: dialog/snackbar hiện qua `appNavigatorKey` (global) vì có thể app vừa mở do bấm icon (`_waitForContext` chờ Navigator sẵn sàng).
+
+**Bật trong X phút** (client, không endpoint mới):
+```
+dashboard_tab "Bật trong..." → _pickRunFor → _runFor(30)
+  → DeviceApi.sendAction(on)
+  → ScheduleApi.createSchedule(off, one_shot, time = (UTC+7 now + 30') làm tròn lên phút, days = thứ đó)
+  → scheduler bắn lệnh tắt đúng giờ, one_shot tự disable
+```
 
 ## 1b. Home Screen Widget (App Widget)
 
@@ -98,7 +104,7 @@ dashboard_tab.dart (nút mode / switch bật-tắt)
        ├─ ok==false → trả {status:"error"} (KHÔNG còn luôn "success")
        └─ invalidate cache trạng thái (brand,id)
   → connector gọi cloud của hãng qua asyncio.to_thread (Tuya/Rojeco đồng bộ → không block event loop)
-  ← _isOk() đọc body['status']=='success' (không chỉ HTTP 200)
+  ← DeviceApi._error(): null nếu body['status']=='success', ngược lại message (lý do thật)
   → _refreshAfterCommand: poll lại nhiều nhịp (~0.7/1.3/2/3s) với fresh=true (bỏ cache),
        dừng sớm khi trạng thái thật KHỚP mode vừa bấm
 ```
@@ -112,7 +118,7 @@ Ghi chú quan trọng — reconcile theo GIÁ TRỊ:
 ## 4. Đọc trạng thái thiết bị
 
 ```
-dashboard_tab.dart / shortcut_handler.dart → DeviceApi.fetchStatus(brand, id)
+dashboard_tab.dart / widget_service.dart → DeviceApi.fetchStatus(brand, id)
   → GET /api/devices/{brand}/{id}/status  (thêm ?fresh=1 để bỏ qua cache)
        ├─ (không fresh) cache còn hạn (<3s) → trả ngay {..., cached:true, read_at_ms của lần đọc đó}
        └─ _read_and_publish: connector.get_device_state → cache_set(read_at_ms) → observe_state (VeSync)
@@ -131,9 +137,8 @@ Cách connector suy trạng thái (đều đọc cloud THẬT, không dùng lị
   (`_WORK_STATE_DPS`) → chỉ fallback DP `control` (lệnh cuối, có thể kẹt) khi không có 2 nguồn trên;
   không nhận ra DP → `unknown` + log `[Tuya Door] ⚠️`.
 
-Đồng bộ icon shortcut theo trạng thái thật (khi app mở): mỗi lần `_refreshStatus` có data →
-`dashboard_tab._syncShortcutIcon` đẩy `updateShortcutIcon` cho cửa/quạt (no-op an toàn nếu chưa pin;
-`_lastShortcutIcon` chặn gọi lặp) → icon đúng cả khi thiết bị bị điều khiển từ remote vật lý/app khác.
+Tuya lỗi (gói hết hạn, quota, sai id) → connector đặt `last_error` → status trả `{status:"offline", error}`,
+lệnh trả `{status:"error", message: last_error}` → app hiện nguyên văn `Tuya <code>: <msg>`.
 
 ## 5. Hẹn giờ thiết bị (scheduler server-side)
 
@@ -284,7 +289,7 @@ Request có Bearer token
   → core/auth.py get_current_user()
       auth_disabled()?  (AUTH_DISABLED tường minh > bật khi có SUPABASE_URL hoặc SUPABASE_JWT_SECRET)
         TẮT  → CurrentUser giả, is_admin=True     # giai đoạn chưa gắn đăng nhập
-        BẬT  → app-token (iss=smarthome-app, APP_TOKEN_SECRET)?  -> dùng luôn (Widget/shortcut)
+        BẬT  → app-token (iss=smarthome-app, APP_TOKEN_SECRET)?  -> dùng luôn (Home Widget)
                  sub == DEV_USER_ID (cấp lúc xác thực TẮT, mang quyền chủ nhà giả) → 401
                không phải → _decode_supabase_token theo `alg` trong header:
                  ES256/RS256 → khóa công khai JWKS {SUPABASE_URL}/auth/v1/.well-known/jwks.json
@@ -366,7 +371,7 @@ LoginScreen.signIn()
   → onSignedIn → _bootstrap() lại
 ```
 
-### Isolate NỀN (Home Widget, shortcut đã pin)
+### Isolate NỀN (Home Widget)
 
 ```
 Người dùng bấm nút trên Home Widget khi app ĐÃ TẮT
@@ -389,7 +394,7 @@ Thiếu app-token thì nhánh này trả `{}` không có header ⇒ 401 ⇒ widg
 
 ### Ghi (mọi lệnh hệ thống gửi)
 ```
-App/Widget/Shortcut → DeviceApi.sendAction/sendMode(..., via)
+App/Widget → DeviceApi.sendAction/sendMode(..., via)  (trả String? lý do lỗi)
   → GET /api/test-control/...?via=app|widget|shortcut
       → connector.turn_on/off/set_mode → _cache_invalidate
       → _log_control → command_log.record(source=via, member, success)
@@ -525,7 +530,7 @@ Bất kỳ đường gửi lệnh (control endpoint, trợ lý, kịch bản, ch
       → hẹn đọc lại 1,5s / 5s (cửa thêm 32s): _ws_refresh → cache trẻ hơn 1,2s thì bỏ
              → _read_and_publish → notify_state → status_changed (nếu ĐỔI)
   → app: SmartDeviceCard._onRealtimeEvent → _applyStatus(state, read_at_ms)
-             read_at_ms < bản đang hiện → bỏ ; else setState thẻ đó + shortcut icon + onStatusChanged
+             read_at_ms < bản đang hiện → bỏ ; else setState thẻ đó + onStatusChanged
 ```
 
 ### Thay đổi ngoài app (Smart Life, nút vật lý, app VeSync)

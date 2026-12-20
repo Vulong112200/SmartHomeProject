@@ -28,6 +28,8 @@ class RojecoConnector(DeviceConnector):
         self.API_ENDPOINT = os.getenv("TUYA_API_ENDPOINT", "https://openapi-sg.iotbing.com/")
         
         self.openapi = TuyaOpenAPI(self.API_ENDPOINT, self.ACCESS_ID, self.ACCESS_KEY)
+        # Lỗi Tuya gần nhất — endpoint điều khiển trả kèm cho app hiển thị.
+        self.last_error = None
 
     async def _call(self, fn, *args):
         """Client đồng bộ (requests) -> thread, có timeout: không block event loop, không treo mãi."""
@@ -83,7 +85,11 @@ class RojecoConnector(DeviceConnector):
             )
 
             online = bool((info.get('result') or {}).get('online')) if info.get('success') else False
-            if not online or not status.get('success'):
+            if not info.get('success') or not status.get('success'):
+                bad = info if not info.get('success') else status
+                self.last_error = f"Tuya {bad.get('code', '?')}: {bad.get('msg', 'không rõ')}"
+                return {"device_id": device_id, "status": "offline", "error": self.last_error}
+            if not online:
                 return {"device_id": device_id, "status": "offline"}
 
             dps = {item.get('code'): item.get('value') for item in status.get('result', [])}
@@ -136,8 +142,12 @@ class RojecoConnector(DeviceConnector):
             # Client đồng bộ -> chạy trong thread để không block event loop.
             response = await self._call(self.openapi.post, endpoint, commands)
             
-            print(f"[Rojeco] Gửi lệnh thành công: {response}")
-            return response.get('success', False)
+            print(f"[Rojeco] Gửi lệnh: {response}")
+            if not response.get('success'):
+                self.last_error = f"Tuya {response.get('code', '?')}: {response.get('msg', 'không rõ')}"
+                return False
+            return True
         except Exception as e:
             print(f"[Rojeco] Lỗi: {e}")
+            self.last_error = f"Tuya: lỗi kết nối ({e or type(e).__name__})"
             return False

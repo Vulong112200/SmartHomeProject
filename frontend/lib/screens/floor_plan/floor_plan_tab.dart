@@ -45,9 +45,11 @@ class FloorPlanDataSource {
   });
 }
 
-Future<bool> _sendLive(String brand, String id, DeviceActionOption o) => o.actionType == 'mode'
-    ? DeviceApi.sendMode(brand, id, o.actionValue ?? '')
-    : DeviceApi.sendAction(brand, id, o.actionType);
+// DeviceApi trả lý do lỗi (null = OK); sơ đồ nhà chỉ cần đúng/sai.
+Future<bool> _sendLive(String brand, String id, DeviceActionOption o) => (o.actionType == 'mode'
+        ? DeviceApi.sendMode(brand, id, o.actionValue ?? '')
+        : DeviceApi.sendAction(brand, id, o.actionType))
+    .then((err) => err == null);
 
 Future<Map<String, dynamic>?> _statusLive(String brand, String id, bool fresh) =>
     DeviceApi.fetchStatus(brand, id, fresh: fresh);

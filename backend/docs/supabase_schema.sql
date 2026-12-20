@@ -63,12 +63,14 @@ create table if not exists public.devices (
     brand     text not null,                 -- tuya | vesync | rojeco
     is_active boolean default true,
     zone_id   integer references public.zones(id) on delete set null,
-    category  text                           -- purifier | curtain | feeder | switch (NULL = suy từ tên)
+    category  text,                          -- purifier | curtain | feeder | switch (NULL = suy từ tên)
+    door_config text                         -- cửa: JSON {open_s, close_s, presets[{name, percent}]}
 );
 
 -- Nếu bảng devices đã tồn tại từ Phase 1a thì thêm cột mới (idempotent).
 alter table public.devices add column if not exists zone_id  integer references public.zones(id) on delete set null;
 alter table public.devices add column if not exists category text;
+alter table public.devices add column if not exists door_config text;
 
 create index if not exists idx_devices_zone on public.devices (zone_id);
 

@@ -125,6 +125,7 @@ def test_he_thong_khong_tu_mo_cua_hay_cho_an():
     assert auto.auto_unsafe_reason(DOOR, "mode", "open")
     assert auto.auto_unsafe_reason(DOOR, "mode", "close") is None
     assert auto.auto_unsafe_reason(DOOR, "mode", "stop") is None
+    assert auto.auto_unsafe_reason(DOOR, "mode", "50")  # mở theo % cũng là mở cửa
     assert auto.auto_unsafe_reason(FEEDER, "mode", "1")
     assert auto.auto_unsafe_reason(AIR, "mode", "3") is None
 

@@ -122,6 +122,10 @@ async def execute_schedule_action(brand: str, device_id: str, action_type: str,
         ok = await connector.turn_on(device_id)
     elif action_type == "off":
         ok = await connector.turn_off(device_id)
+    elif action_type == "mode" and action_value == "close" and hasattr(connector, "close_and_verify"):
+        # Đường TỰ ĐỘNG (lịch, kịch bản, giọng nói) đóng cửa: kiểm tra lại sau
+        # 10 phút, gửi lại nếu lệnh chưa tới — không đóng đè nếu có người mở.
+        ok = await connector.close_and_verify(device_id)
     elif action_type == "mode" and hasattr(connector, "set_mode"):
         ok = await connector.set_mode(device_id, action_value or "")
     if invalidate_cache:

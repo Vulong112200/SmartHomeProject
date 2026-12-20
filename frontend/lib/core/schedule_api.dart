@@ -102,6 +102,7 @@ class ScheduleApi {
     String? endTime,
     String? endActionType,
     String? endActionValue,
+    bool oneShot = false,
   }) async {
     final headers = await _headers(jsonBody: true);
     return _send(
@@ -120,6 +121,7 @@ class ScheduleApi {
           'end_time': endTime,
           'end_action_type': endActionType,
           'end_action_value': endActionValue,
+          'one_shot': oneShot,
         }),
       ),
     );

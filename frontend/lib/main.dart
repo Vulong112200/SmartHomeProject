@@ -12,7 +12,6 @@ import 'screens/floor_plan/floor_plan_tab.dart';
 import 'core/auth_service.dart';
 import 'core/config.dart';
 import 'core/realtime_service.dart';
-import 'core/shortcut_handler.dart';
 import 'core/theme_controller.dart';
 import 'core/voice_feedback.dart';
 import 'core/widget_service.dart';
@@ -38,8 +37,6 @@ Future<void> main() async {
   await VoiceFeedback.load();
 
   runApp(const ProviderScope(child: SmartHomeApp()));
-  // Lắng nghe khi người dùng bấm icon shortcut trên home screen.
-  ShortcutHandler.register();
   // Đăng ký Home Screen Widget (callback nền + nạp trạng thái lần đầu).
   WidgetService.init();
 }
@@ -54,7 +51,6 @@ class SmartHomeApp extends StatelessWidget {
       builder: (context, themeMode, _) => MaterialApp(
         title: 'Smart Home Premium',
         debugShowCheckedModeBanner: false,
-        navigatorKey: appNavigatorKey, // Cho phép shortcut hiện dialog/snackbar
         theme: AppTheme.lightTheme,
         darkTheme: AppTheme.darkTheme,
         themeMode: themeMode,

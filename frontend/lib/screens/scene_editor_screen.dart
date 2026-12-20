@@ -27,8 +27,11 @@ Map? _findDevice(List<dynamic> devices, String? id) =>
 
 bool _isDoorOpen(SceneAction a, List<dynamic> devices) {
   final d = _findDevice(devices, a.deviceId);
-  return d != null && _typeOf(d) == DeviceType.curtain && a.actionValue == 'open';
+  // Mở theo % ("1".."99") cũng là mở cửa.
+  return d != null && _typeOf(d) == DeviceType.curtain && _opensDoorValue(a.actionValue);
 }
+
+bool _opensDoorValue(String? v) => v == 'open' || int.tryParse(v ?? '') != null;
 
 /// Kịch bản có hành động MỞ CỬA không (ở CẢ hai nhánh) — chạy kịch bản kiểu này cần xác nhận.
 bool sceneOpensDoor(Scene s, List<dynamic> devices) => s.allActions.any((a) => _isDoorOpen(a, devices));
@@ -39,7 +42,7 @@ String? autoUnsafeReason(SceneAction a, List<dynamic> devices) {
   final d = _findDevice(devices, a.deviceId);
   if (d == null) return null;
   final type = _typeOf(d);
-  if (type == DeviceType.curtain && a.actionValue == 'open') {
+  if (type == DeviceType.curtain && _opensDoorValue(a.actionValue)) {
     return '${d['name']}: kịch bản tự động không được MỞ cửa (chỉ đóng hoặc dừng).';
   }
   if (type == DeviceType.feeder) {
@@ -186,7 +189,7 @@ class _SceneEditorScreenState extends State<SceneEditorScreen> {
     if (device == null || !mounted) return;
 
     // Bước 2: chọn hành động hợp lệ với loại thiết bị.
-    final options = deviceActionOptions(_typeOf(device));
+    final options = deviceActionOptions(_typeOf(device), presets: doorPresetsOf(device));
     final opt = await showModalBottomSheet<DeviceActionOption>(
       context: context,
       backgroundColor: p.surface,

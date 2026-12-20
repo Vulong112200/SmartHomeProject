@@ -185,6 +185,8 @@ _WANTED_COLUMNS = {
         # và bảng mới thì create_all đã gắn FK đầy đủ rồi.
         "zone_id": {"sqlite": "INTEGER", "postgresql": "INTEGER"},
         "category": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        # Cửa cuốn theo % — thời gian hành trình + preset (JSON text).
+        "door_config": {"sqlite": "TEXT", "postgresql": "TEXT"},
     },
     "members": {
         # Đợt 2 — màu avatar ở màn Hồ sơ.
@@ -220,7 +222,7 @@ _WANTED_COLUMNS = {
 
 # verify_schema kiểm đúng những cột mà code thật sự đọc/ghi.
 _REQUIRED_SCHEMA = {
-    "devices": {"id", "name", "brand", "is_active", "zone_id", "category"},
+    "devices": {"id", "name", "brand", "is_active", "zone_id", "category", "door_config"},
     "schedules": {
         "id", "name", "brand", "device_id", "action_type", "action_value",
         "time", "days", "enabled", "last_fired_date", "end_time",

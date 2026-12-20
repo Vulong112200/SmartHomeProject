@@ -16,13 +16,13 @@ import '../core/household_api.dart';
 import '../core/realtime_service.dart';
 import '../core/scene_api.dart';
 import '../core/startup_cache.dart';
+import '../core/schedule_api.dart';
 import '../core/zone_groups.dart';
 import 'scene_editor_screen.dart';
-import '../core/shortcut_service.dart';
-import '../core/shortcut_handler.dart';
 import '../core/widget_service.dart';
 import 'admin_screen.dart';
 import 'history_screen.dart';
+import 'door_setup_screen.dart';
 
 class DashboardTab extends StatefulWidget {
   /// Tab Home có đang hiển thị không (IndexedStack giữ tab sống kể cả khi ẩn).
@@ -424,19 +424,19 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
     final brand = device['brand'].toString().toLowerCase();
     final dId = device['id'].toString();
 
-    // Dùng DeviceApi (chung baseUrl/timeout) — trả false nếu thiết bị không nhận lệnh.
-    final ok = await DeviceApi.sendAction(brand, dId, action);
+    // Dùng DeviceApi (chung baseUrl/timeout) — trả lý do nếu thiết bị không nhận lệnh.
+    final err = await DeviceApi.sendAction(brand, dId, action);
     if (!mounted) return;
-    if (!ok) {
+    if (err != null) {
       setState(() => device['is_active'] = !value); // Trả lại công tắc
-      _showErrorSnackBar("Lỗi kết nối. Vui lòng thử lại!");
+      _showErrorSnackBar(err);
     }
   }
 
   void _showErrorSnackBar(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: Colors.redAccent, duration: const Duration(seconds: 2)),
+      SnackBar(content: Text(msg), backgroundColor: Colors.redAccent, duration: const Duration(seconds: 4)),
     );
   }
 
@@ -776,6 +776,7 @@ class _DashboardTabState extends State<DashboardTab> with WidgetsBindingObserver
                             pollingEnabled: widget.isVisible && _appActive,
                             onToggle: (val) => _toggleDeviceState(device, val),
                             onStatusChanged: (isOn) => _onDeviceStatusChanged(device, isOn),
+                            canSetupDoor: widget.profile.canAdmin,
                             dragHandle: canReorder
                                 ? ReorderableDragStartListener(
                                     index: index,
@@ -821,6 +822,7 @@ class SmartDeviceCard extends StatefulWidget {
   final Function(bool) onToggle;
   final Function(bool)? onStatusChanged; // báo trạng thái THẬT về parent (đếm "Đang bật")
   final Widget? dragHandle; // tay cầm kéo-thả (null nếu không cho sắp xếp)
+  final bool canSetupDoor; // chủ nhà: hiện nút ⚙ hiệu chỉnh cửa / preset %
 
   const SmartDeviceCard({
     super.key,
@@ -831,6 +833,7 @@ class SmartDeviceCard extends StatefulWidget {
     this.pollingEnabled = true,
     this.onStatusChanged,
     this.dragHandle,
+    this.canSetupDoor = false,
   });
 
   @override
@@ -843,7 +846,6 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
   String? _pendingMode;          // mode vừa bấm (tô sáng lạc quan trước khi có trạng thái thật)
   DateTime? _pendingSince;       // thời điểm set _pendingMode (để timeout tránh kẹt highlight)
   Timer? _pollTimer;             // poll DỰ PHÒNG — chỉ chạy khi /ws không live
-  String? _lastShortcutIcon;     // icon shortcut đã đẩy gần nhất (tránh gọi native lặp lại)
 
   // Thời gian thực (/ws): thẻ chỉ nghe sự kiện của CHÍNH thiết bị mình ⇒ sự
   // kiện chỉ rebuild thẻ này, không rebuild cả Dashboard.
@@ -918,12 +920,13 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
     _applyStatus(s, e.readAtMs);
   }
 
-  // Bật/tắt vòng poll trạng thái 6s.
+  // Bật/tắt vòng poll DỰ PHÒNG (khi /ws không live). Thiết bị Tuya (cửa, máy bơm) 30s: mỗi nhịp
+  // là 1 call Tuya Cloud trên MỖI điện thoại đang mở app — gói Trial có quota.
+  // Sau lệnh vẫn đọc fresh ngay (_refreshAfterCommand). Máy lọc giữ 6s.
   void _setPolling(bool enabled) {
     _pollTimer?.cancel();
-    _pollTimer = enabled
-        ? Timer.periodic(const Duration(seconds: 6), (_) => _refreshStatus())
-        : null;
+    final every = Duration(seconds: (_isCurtain || _isSwitch) ? 30 : 6);
+    _pollTimer = enabled ? Timer.periodic(every, (_) => _refreshStatus()) : null;
   }
 
   @override
@@ -939,6 +942,7 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
   String? _currentModeValue(Map<String, dynamic> s) {
     if (_isCurtain) {
       final ds = '${s['door_state'] ?? ''}'.toLowerCase();
+      if (ds == 'partial') return '${s['position']}'; // vừa chạy tới % -> khớp preset vừa bấm
       return const {
         'open': 'open',
         'opening': 'open',
@@ -986,40 +990,10 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
         }
       }
     });
-    // Đồng bộ icon shortcut theo trạng thái THẬT vừa poll được -> icon hội tụ đúng
-    // cả khi cửa/quạt bị điều khiển từ remote vật lý / app khác (khi app đang mở).
-    if (s != null) _syncShortcutIcon(s);
     // Báo trạng thái ON/OFF thật về parent để header đếm "Đang bật" chính xác.
     if (s != null) {
       widget.onStatusChanged?.call('${s['status']}'.toUpperCase() == 'ON');
     }
-  }
-
-  /// Đẩy icon shortcut (nếu đã pin) cho khớp trạng thái THẬT. Gọi updateShortcut
-  /// cho id chưa pin là no-op an toàn ở native (ShortcutManagerCompat chỉ cập nhật
-  /// shortcut đang tồn tại) nên không cần lưu danh sách shortcut đã tạo. Chỉ gọi
-  /// khi icon thật sự đổi để tránh gọi native mỗi nhịp poll.
-  void _syncShortcutIcon(Map<String, dynamic> s) {
-    String type;
-    String iconRes;
-    String label = _name;
-    if (_isCurtain) {
-      final ds = '${s['door_state'] ?? ''}'.toLowerCase();
-      if (ds.isEmpty || ds == 'unknown') return;
-      type = ShortcutType.doorToggle;
-      iconRes = ShortcutIcons.door(ds);
-    } else if (_isAirPurifier) {
-      final step = PurifierCycle.steps[PurifierCycle.indexFromStatus(s)];
-      type = ShortcutType.purifierCycle;
-      iconRes = ShortcutIcons.purifier(step.key);
-      label = '$_name • ${step.label}';
-    } else {
-      return;
-    }
-    if (iconRes == _lastShortcutIcon) return;
-    _lastShortcutIcon = iconRes;
-    final action = ShortcutAction(type: type, brand: _brand, deviceId: _id, deviceName: _name);
-    ShortcutService.instance.updateShortcutIcon(action, label: label, iconRes: iconRes);
   }
 
   /// Sau khi gửi lệnh: poll lại nhiều nhịp (đọc FRESH bỏ cache) tới khi trạng
@@ -1046,7 +1020,7 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
   void _snack(String msg, Color color) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: color, duration: const Duration(seconds: 2)),
+      SnackBar(content: Text(msg), backgroundColor: color, duration: const Duration(seconds: 3)),
     );
   }
 
@@ -1064,9 +1038,9 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
       _pendingSince = DateTime.now();
     });
     try {
-      final ok = await DeviceApi.sendMode(_brand, _id, modeValue);
+      final err = await DeviceApi.sendMode(_brand, _id, modeValue);
       if (!mounted) return;
-      if (ok) {
+      if (err == null) {
         _snack('Đã chọn: $label', context.palette.primary);
         _refreshAfterCommand(); // reconcile trạng thái thật (có lặp lại vài nhịp)
       } else {
@@ -1074,22 +1048,74 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
           _pendingMode = null; // bỏ tô sáng lạc quan khi lệnh thất bại
           _pendingSince = null;
         });
-        _snack("Lỗi kết nối tới thiết bị!", Colors.redAccent);
+        _snack(err, Colors.redAccent);
       }
     } finally {
       if (mounted) setState(() => _sending = false);
     }
   }
 
-  // Tạo icon shortcut rời trên home screen cho thiết bị này.
-  Future<void> _createShortcut(String type, String label, String iconRes) async {
-    final action = ShortcutAction(type: type, brand: _brand, deviceId: _id, deviceName: _name);
-    final ok = await ShortcutService.instance.pinShortcut(action, label: label, iconRes: iconRes);
-    if (!mounted) return;
-    _snack(
-      ok ? 'Đã yêu cầu tạo icon "$label". Kiểm tra màn hình chính.' : 'Thiết bị/OS chưa hỗ trợ tạo icon rời.',
-      ok ? Colors.green : Colors.orangeAccent,
+  Future<void> _openDoorSetup() async {
+    final cfg = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(builder: (_) => DoorSetupScreen(device: Map<String, dynamic>.from(widget.device as Map))),
     );
+    if (cfg != null && mounted) setState(() => widget.device['door_config'] = cfg);
+  }
+
+  Future<void> _pickRunFor() async {
+    final minutes = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: context.palette.surface,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Bật $_name trong', style: TextStyle(color: ctx.palette.textMain, fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final m in const [15, 30, 45, 60, 90])
+                ActionChip(label: Text('$m phút'), onPressed: () => Navigator.pop(ctx, m)),
+            ]),
+          ]),
+        ),
+      ),
+    );
+    if (minutes != null) await _runFor(minutes);
+  }
+
+  /// Bật ngay + tạo lịch 1 lần TẮT sau [minutes] — dùng lại hạ tầng Hẹn giờ
+  /// (nằm trong DB nên vẫn tắt dù app đóng / server khởi động lại).
+  Future<void> _runFor(int minutes) async {
+    // Lịch backend chạy theo giờ Việt Nam -> tính theo UTC+7, không theo múi giờ máy.
+    final vn = DateTime.now().toUtc().add(Duration(hours: 7, minutes: minutes));
+    // Làm tròn LÊN phút: scheduler bắn trong [HH:MM, +120s).
+    final end = DateTime.utc(vn.year, vn.month, vn.day, vn.hour, vn.minute).add(const Duration(minutes: 1));
+    final hhmm = '${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
+    setState(() => _sending = true);
+    try {
+      final err = await DeviceApi.sendAction(_brand, _id, 'on');
+      if (!mounted) return;
+      if (err != null) {
+        _snack(err, Colors.redAccent);
+        return;
+      }
+      final schedErr = await ScheduleApi.createSchedule(
+        name: '$_name: tự tắt sau $minutes phút',
+        brand: _brand,
+        deviceId: _id,
+        actionType: 'off',
+        time: hhmm,
+        days: '${end.weekday - 1}', // Dart 1=Thứ 2 -> backend 0=Thứ 2
+        oneShot: true,
+      );
+      if (!mounted) return;
+      _snack(schedErr == null ? 'Đã bật — tự tắt lúc $hhmm' : 'Đã bật nhưng KHÔNG hẹn được giờ tắt: $schedErr',
+          schedErr == null ? Colors.green : Colors.orangeAccent);
+      _refreshAfterCommand();
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   Widget _buildModeButton(String label, String modeValue, Color glowColor, {bool selected = false, bool enabled = true}) {
@@ -1106,17 +1132,6 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
       side: BorderSide(color: glowColor.withValues(alpha: selected ? 0.9 : 0.3), width: 1),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       onPressed: enabled ? () => _sendMode(label, modeValue) : null,
-    );
-  }
-
-  Widget _buildShortcutButton(String type, String label, String iconRes, Color glowColor) {
-    return ActionChip(
-      avatar: Icon(Icons.add_to_home_screen, size: 16, color: glowColor),
-      label: Text('Tạo icon xử lý nhanh', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: context.palette.textMain)),
-      backgroundColor: context.palette.surface,
-      side: BorderSide(color: glowColor.withValues(alpha: 0.4), width: 1),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      onPressed: () => _createShortcut(type, label, iconRes),
     );
   }
 
@@ -1146,9 +1161,13 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
         'closed': 'Đã đóng',
         'closing': 'Đang đóng...',
         'stopped': 'Đã dừng',
-        'partial': 'Mở một phần',
+        'partial': _status!['position'] != null ? 'Mở ${_status!['position']}%' : 'Mở một phần',
       }[doorState];
     }
+    // % đang chọn: preset vừa bấm (lạc quan) hoặc vị trí backend vừa đưa cửa tới.
+    final String? activeDoorPercent = int.tryParse(_pendingMode ?? '') != null
+        ? _pendingMode
+        : (_pendingMode == null && doorState == 'partial' ? '${_status?['position']}' : null);
     // Nút cửa đang hoạt động (để tô sáng): ưu tiên lệnh vừa bấm (lạc quan),
     // nếu chưa có thì suy từ trạng thái thật. KHÔNG khóa nút nào -> luôn bấm được
     // (backend đã tự chèn 'stop' trước khi đảo chiều nên an toàn).
@@ -1189,6 +1208,9 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
       statusLabel = const {'ON': 'Đang chạy', 'OFF': 'Đã tắt'}['${_status!['status']}'.toUpperCase()]
           ?? 'Mất kết nối';
     }
+    // Backend báo lý do mất kết nối (vd "Tuya 28841004: ..." khi gói Tuya Cloud
+    // hết hạn) -> hiện thẳng, đừng để người dùng đoán.
+    if (_status?['error'] != null) statusLabel = '${_status!['error']}';
 
     bool showSwitch = !_isFeeder && !_isCurtain;
 
@@ -1270,18 +1292,32 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
               _buildModeButton('Mở cửa', 'open', glowColor, selected: activeDoorMode == 'open'),
               _buildModeButton('Dừng', 'stop', Colors.redAccent, selected: activeDoorMode == 'stop'),
               _buildModeButton('Đóng cửa', 'close', glowColor, selected: activeDoorMode == 'close'),
+              for (final p in doorPresetsOf(widget.device as Map))
+                _buildModeButton('${p.name} ${p.percent}%', '${p.percent}', glowColor,
+                    selected: activeDoorPercent == '${p.percent}'),
+              if (widget.canSetupDoor)
+                ActionChip(
+                  avatar: Icon(Icons.tune, size: 16, color: glowColor),
+                  label: Text(doorConfigOf(widget.device as Map) == null ? 'Hiệu chỉnh mở %' : 'Cài đặt',
+                      style: TextStyle(fontSize: 12, color: context.palette.textMain)),
+                  backgroundColor: context.palette.surface,
+                  side: BorderSide(color: glowColor.withValues(alpha: 0.3)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  onPressed: _openDoorSetup,
+                ),
             ]),
-
-          // NÚT TẠO ICON XỬ LÝ NHANH (shortcut ra home screen)
-          if (_isAirPurifier || _isFeeder || _isCurtain) ...[
-            const SizedBox(height: 12),
-            if (_isAirPurifier)
-              _buildShortcutButton(ShortcutType.purifierCycle, _name, ShortcutIcons.purifier(purifierKey), glowColor),
-            if (_isFeeder)
-              _buildShortcutButton(ShortcutType.feederFeed, _name, ShortcutIcons.feeder(), glowColor),
-            if (_isCurtain)
-              _buildShortcutButton(ShortcutType.doorToggle, _name, ShortcutIcons.door(doorState), glowColor),
+          if (_isSwitch || _isAirPurifier) ...[
+            if (_isAirPurifier) const SizedBox(height: 8),
+            ActionChip(
+              avatar: Icon(Icons.timer_outlined, size: 16, color: glowColor),
+              label: Text('Bật trong...', style: TextStyle(fontSize: 12, color: context.palette.textMain)),
+              backgroundColor: context.palette.surface,
+              side: BorderSide(color: glowColor.withValues(alpha: 0.3)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              onPressed: (widget.isOffline || _sending) ? null : _pickRunFor,
+            ),
           ],
+
         ],
       ),
     );

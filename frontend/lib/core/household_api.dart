@@ -225,6 +225,7 @@ class HouseholdApi {
     bool clearZone = false,
     String? category,
     bool clearCategory = false,
+    Map<String, dynamic>? doorConfig, // cửa: {open_s, close_s, presets}
   }) async {
     try {
       final res = await http
@@ -235,6 +236,7 @@ class HouseholdApi {
               if (name != null) 'name': name,
               if (clearZone) 'zone_id': null else if (zoneId != null) 'zone_id': zoneId,
               if (clearCategory) 'category': null else if (category != null) 'category': category,
+              if (doorConfig != null) 'door_config': doorConfig,
             }),
           )
           .timeout(AppConfig.apiTimeout);

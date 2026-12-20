@@ -6,8 +6,7 @@ import 'auth_service.dart';
 import 'config.dart';
 
 /// Lớp helper dùng CHUNG cho việc gọi API điều khiển & đọc trạng thái thiết bị.
-/// Được tái dùng bởi Dashboard (SmartDeviceCard) và Shortcut handler để tránh
-/// lặp code.
+/// Được tái dùng bởi Dashboard (SmartDeviceCard) và Home Widget để tránh lặp code.
 class DeviceApi {
   static const String baseUrl = AppConfig.baseUrl;
   static const Duration _timeout = AppConfig.apiTimeout;
@@ -86,48 +85,41 @@ class DeviceApi {
     return null;
   }
 
-  /// Kiểm tra response điều khiển thật sự thành công.
-  /// Backend trả HTTP 200 kèm {status:"success"|"error"} — lệnh thất bại (thiết
-  /// bị không nhận) vẫn là 200 nên phải đọc field `status` trong body.
-  static bool _isOk(http.Response res) {
-    if (res.statusCode != 200) return false;
+  /// null = lệnh thành công; ngược lại là lý do lỗi để hiện cho người dùng.
+  /// Backend trả HTTP 200 kèm {status:"success"|"error", message} — lệnh thất
+  /// bại (vd "Tuya 28841004: ..." khi gói Tuya Cloud hết hạn) vẫn là 200 nên
+  /// phải đọc body.
+  static String? _error(http.Response res) {
     try {
       final body = json.decode(utf8.decode(res.bodyBytes));
-      return body['status'] == 'success';
+      if (res.statusCode == 200 && body['status'] == 'success') return null;
+      return '${body['message'] ?? body['detail'] ?? 'Lỗi máy chủ (${res.statusCode})'}';
     } catch (_) {
-      return false;
+      return 'Lỗi máy chủ (${res.statusCode})';
     }
   }
 
-  /// Gửi lệnh bật/tắt (action = 'on' | 'off').
-  /// `via` = nơi bấm ('app' | 'widget' | 'shortcut') — backend ghi vào Lịch sử.
-  static Future<bool> sendAction(String brand, String deviceId, String action, {String via = 'app'}) async {
+  static Future<String?> _control(String path) async {
     try {
       final res = await ApiHttp.client
-          .get(Uri.parse('$baseUrl/api/test-control/$brand/$deviceId?action=$action&via=$via'),
-              headers: await _headers())
+          .get(Uri.parse('$baseUrl$path'), headers: await _headers())
           .timeout(_timeout);
       _check401(res);
-      return _isOk(res);
+      return _error(res);
     } catch (_) {
-      return false;
+      return 'Không kết nối được máy chủ';
     }
   }
+
+  /// Gửi lệnh bật/tắt (action = 'on' | 'off'). null = OK, khác null = lý do lỗi.
+  /// `via` = nơi bấm ('app' | 'widget') — backend ghi vào Lịch sử.
+  static Future<String?> sendAction(String brand, String deviceId, String action, {String via = 'app'}) =>
+      _control('/api/test-control/$brand/$deviceId?action=$action&via=$via');
 
   /// Gửi lệnh đổi chế độ (mode = '1'|'2'|'3'|'auto'|'sleep' cho lọc; 'open'|'close'|'stop'
-  /// cho cửa; số phần cho máy cho ăn).
-  static Future<bool> sendMode(String brand, String deviceId, String mode, {String via = 'app'}) async {
-    try {
-      final res = await ApiHttp.client
-          .get(Uri.parse('$baseUrl/api/test-control/$brand/$deviceId/mode?mode=$mode&via=$via'),
-              headers: await _headers())
-          .timeout(_timeout);
-      _check401(res);
-      return _isOk(res);
-    } catch (_) {
-      return false;
-    }
-  }
+  /// hoặc '1'..'99' (% mở) cho cửa; số phần cho máy cho ăn). null = OK.
+  static Future<String?> sendMode(String brand, String deviceId, String mode, {String via = 'app'}) =>
+      _control('/api/test-control/$brand/$deviceId/mode?mode=$mode&via=$via');
 }
 
 /// Một bước trong vòng xoay chế độ của máy lọc không khí.
@@ -173,8 +165,8 @@ class PurifierCycle {
     return steps[nextIndex];
   }
 
-  /// Thực thi 1 bước lên backend.
-  static Future<bool> apply(String brand, String deviceId, PurifierStep step, {String via = 'app'}) {
+  /// Thực thi 1 bước lên backend. null = OK.
+  static Future<String?> apply(String brand, String deviceId, PurifierStep step, {String via = 'app'}) {
     switch (step.kind) {
       case 'off':
         return DeviceApi.sendAction(brand, deviceId, 'off', via: via);
@@ -183,7 +175,7 @@ class PurifierCycle {
       case 'mode':
         return DeviceApi.sendMode(brand, deviceId, step.mode!, via: via);
       default:
-        return Future.value(false);
+        return Future.value('Bước không hợp lệ');
     }
   }
 }

@@ -335,7 +335,8 @@ class _ScheduleFormState extends State<_ScheduleForm> {
 
   DeviceType get _deviceType =>
       deviceTypeOf('${_device['name'] ?? ''}', category: _device['category'] as String?);
-  List<DeviceActionOption> get _actions => deviceActionOptions(_deviceType);
+  List<DeviceActionOption> get _actions =>
+      deviceActionOptions(_deviceType, presets: doorPresetsOf(_device));
 
   @override
   void initState() {
