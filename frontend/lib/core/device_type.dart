@@ -50,10 +50,25 @@ class DeviceActionOption {
 }
 
 /// Mức mở tùy chọn của cửa (chủ nhà đặt ở màn Hiệu chỉnh cửa).
+/// `close` = preset ĐÓNG ("đóng chừa X%"): không biết vị trí thì backend mở hết
+/// rồi đóng xuống; preset MỞ thì đóng hết rồi mở lên. Cả hai dừng ở `percent`.
 class DoorPreset {
   final String name;
-  final int percent; // % MỞ, 1-99
-  const DoorPreset(this.name, this.percent);
+  final int percent; // % MỞ cuối, 1-99 (0 = đóng hết)
+  final bool close;
+  const DoorPreset(this.name, this.percent, {this.close = false});
+
+  /// Giá trị mode gửi backend: "30" (mở tới) / "c30" (đóng chừa).
+  String get modeValue => close ? 'c$percent' : '$percent';
+
+  /// "mở 30%" / "chừa 30%" — gắn sau tên preset trên nút.
+  String get shortLabel => close ? 'chừa $percent%' : 'mở $percent%';
+}
+
+/// % đích của mode cửa chạy theo %: "30" hoặc "c30" -> 30; khác -> null.
+int? doorPercentOf(String? mode) {
+  final m = RegExp(r'^c?([1-9]\d?)$').firstMatch(mode ?? '');
+  return m == null ? null : int.parse(m.group(1)!);
 }
 
 /// door_config của thiết bị (từ /api/devices); null = cửa chưa hiệu chỉnh.
@@ -68,7 +83,7 @@ List<DoorPreset> doorPresetsOf(Map device) {
   if (presets is! List) return const [];
   return [
     for (final p in presets)
-      if (p is Map) DoorPreset('${p['name']}', (p['percent'] as num).toInt()),
+      if (p is Map) DoorPreset('${p['name']}', (p['percent'] as num).toInt(), close: p['dir'] == 'close'),
   ];
 }
 
@@ -90,7 +105,7 @@ List<DeviceActionOption> deviceActionOptions(DeviceType type, {List<DoorPreset> 
         const DeviceActionOption('Mở cửa', 'mode', 'open'),
         const DeviceActionOption('Đóng cửa', 'mode', 'close'),
         const DeviceActionOption('Dừng cửa', 'mode', 'stop'),
-        for (final p in presets) DeviceActionOption('${p.name} (${p.percent}%)', 'mode', '${p.percent}'),
+        for (final p in presets) DeviceActionOption('${p.name} (${p.shortLabel})', 'mode', p.modeValue),
       ];
     case DeviceType.feeder:
       return const [
@@ -132,7 +147,8 @@ String deviceActionLabel(String actionType, String? actionValue, DeviceType type
     }
   }
   // Cửa chạy tới % (preset đã đổi tên/xóa vẫn hiện được).
-  if (type == DeviceType.curtain && int.tryParse(actionValue ?? '') != null) return 'Mở $actionValue%';
+  final pct = type == DeviceType.curtain ? doorPercentOf(actionValue) : null;
+  if (pct != null) return actionValue!.startsWith('c') ? 'Đóng chừa $pct%' : 'Mở tới $pct%';
   // Fallback khi loại thiết bị không xác định được từ tên.
   if (actionType == 'on') return 'Bật';
   if (actionType == 'off') return 'Tắt';

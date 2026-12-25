@@ -981,7 +981,9 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
       // (cloud xác nhận), hoặc đã quá hạn chờ. Nếu chưa khớp -> GIỮ highlight
       // để không nhảy về mode cũ khi cloud chưa kịp propagate.
       if (_pendingMode != null) {
-        final matched = s != null && _currentModeValue(s) == _pendingMode;
+        // Cửa "c20" (đóng chừa) khớp vị trí 20 như "20".
+        final want = doorPercentOf(_pendingMode)?.toString() ?? _pendingMode;
+        final matched = s != null && _currentModeValue(s) == want;
         final expired = _pendingSince != null &&
             DateTime.now().difference(_pendingSince!) >= _pendingTimeout;
         if (matched || expired) {
@@ -1165,9 +1167,10 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
       }[doorState];
     }
     // % đang chọn: preset vừa bấm (lạc quan) hoặc vị trí backend vừa đưa cửa tới.
-    final String? activeDoorPercent = int.tryParse(_pendingMode ?? '') != null
-        ? _pendingMode
-        : (_pendingMode == null && doorState == 'partial' ? '${_status?['position']}' : null);
+    // Đang chờ: so đúng mode (phân biệt "20"/"c20"); không chờ: so % vị trí.
+    bool doorPresetActive(DoorPreset p) => _pendingMode != null
+        ? _pendingMode == p.modeValue
+        : doorState == 'partial' && '${_status?['position']}' == '${p.percent}';
     // Nút cửa đang hoạt động (để tô sáng): ưu tiên lệnh vừa bấm (lạc quan),
     // nếu chưa có thì suy từ trạng thái thật. KHÔNG khóa nút nào -> luôn bấm được
     // (backend đã tự chèn 'stop' trước khi đảo chiều nên an toàn).
@@ -1293,8 +1296,8 @@ class _SmartDeviceCardState extends State<SmartDeviceCard> {
               _buildModeButton('Dừng', 'stop', Colors.redAccent, selected: activeDoorMode == 'stop'),
               _buildModeButton('Đóng cửa', 'close', glowColor, selected: activeDoorMode == 'close'),
               for (final p in doorPresetsOf(widget.device as Map))
-                _buildModeButton('${p.name} ${p.percent}%', '${p.percent}', glowColor,
-                    selected: activeDoorPercent == '${p.percent}'),
+                _buildModeButton('${p.name} • ${p.shortLabel}', p.modeValue, glowColor,
+                    selected: doorPresetActive(p)),
               if (widget.canSetupDoor)
                 ActionChip(
                   avatar: Icon(Icons.tune, size: 16, color: glowColor),

@@ -133,7 +133,7 @@ frontend/
 │   │   ├── device_api.dart         \1 — trả String? lý do lỗi (null = OK) + PurifierCycle
 │   │   ├── floor_plan.dart         # FloorPlan/PlanRoom/PlanDoor/DevicePlacement (bất biến, mét) + thao tác sửa (kéo/hút/kẹp) + PlanGeometry (mét↔px, 1 tỷ lệ chung) + FloorPlanApi (GET/PUT /api/floor-plan)
 │   │   ├── device_status.dart      # Diễn giải /status: describeDeviceStatus (active/idle/moving/offline/unknown + nhãn), currentActionKey, statusConfirms, needsPolling, AirQuality/airQualityOf (PM2.5 — nơi duy nhất)
-│   │   ├── device_type.dart        # deviceTypeOf(name, category:): category backend thắng, fallback suy từ tên; deviceCategoryLabels (nơi duy nhất); DoorPreset/doorConfigOf/doorPresetsOf; deviceActionOptions(type, presets:)
+│   │   ├── device_type.dart        # deviceTypeOf(name, category:): category backend thắng, fallback suy từ tên; deviceCategoryLabels (nơi duy nhất); DoorPreset(close, modeValue "N"/"cN")/doorConfigOf/doorPresetsOf/doorPercentOf; deviceActionOptions(type, presets:)
 │   │   ├── history_api.dart        # HistoryEntry + HistorySource (nơi duy nhất map nguồn → nhãn/icon) + HistoryApi.fetch (timeout 20s)
 │   │   ├── scene_api.dart          # Scene (elseActions, autoEnabled/autoIntervalMin/autoState/autoLastDetail)/SceneAction/SceneCondition(s) (time/device/air) + SceneApi:
 │   │   │                           # fetch/save/delete/run (SceneRunResult.fromResponse — status success|skipped, elseBranch)

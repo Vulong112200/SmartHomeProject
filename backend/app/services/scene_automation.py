@@ -73,9 +73,10 @@ def auto_unsafe_reason(device, action_type: Optional[str], action_value: Optiona
     """
     kind = device_kind(device)
     name = getattr(device, "name", None) or "Thiết bị"
-    # Mở theo % ("1".."99") cũng là MỞ cửa.
+    # Chạy theo % ("1".."99" mở tới, "c1".."c99" đóng chừa) cũng là MỞ cửa:
+    # không biết vị trí thì về mốc bằng cách mở (preset đóng mở HẾT trước).
     value = str(action_value or "").lower()
-    if kind == "curtain" and action_type == "mode" and (value == "open" or value.isdigit()):
+    if kind == "curtain" and action_type == "mode" and (value == "open" or value.removeprefix("c").isdigit()):
         return f"{name}: kịch bản tự động không được MỞ cửa (chỉ đóng hoặc dừng)."
     if kind == "feeder":
         return f"{name}: kịch bản tự động không được cho ăn (tránh cho ăn lặp nhiều lần)."

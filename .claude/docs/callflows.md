@@ -7,11 +7,12 @@
 ```
 dashboard_tab: chip preset "Mở nửa 50%" → _sendMode → DeviceApi.sendMode(brand, id, "50")
   → GET /api/test-control/tuya/{id}/mode?mode=50 (lịch/kịch bản: execute_schedule_action → set_mode)
-  → TuyaConnector.set_mode: _is_switch==False, "50" ∈ 1..99
+  → TuyaConnector.set_mode: _is_switch==False, "50" khớp (c?)(1..99)  ("c20" = đóng chừa 20%)
       → _cancel_motion(id)                         # hủy lần chạy-tới-% trước, nếu còn
-      → _go_to_percent: _load_door_config (DB) — None → last_error "Cửa chưa hiệu chỉnh..." → False
-          → _known_position: shadow DP control (đã settle → 0/100) | _positions (do mình đặt) | None
-          → plan_door_moves → vd [("open", 12s), ("stop", 0)]  hoặc về đầu mút trước khi None
+      → _go_to_percent(id, 50, "open"|"close"): _load_door_config (DB) — None → last_error "Cửa chưa hiệu chỉnh..." → False
+          → _known_position(travel=max(open_s,close_s)): DP control settle ≥max(30s,travel) → 0/100 | _positions | None
+          → plan_door_moves → vd [("open", 12s), ("stop", 0)]
+            None: MỞ → [close hết, open X%, stop]; ĐÓNG → [open hết, close (100-X)%, stop]
           → _drive(lệnh đầu) (stop interlock + control)  → trả True cho người bấm
           → task nền _run_moves: sleep → _drive(stop) → _positions[id] = (50, now)
   ← status sau đó: door_state "partial", position 50 → card "Mở 50%"

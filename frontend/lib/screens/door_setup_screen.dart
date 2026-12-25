@@ -21,8 +21,9 @@ class DoorSetupScreen extends StatefulWidget {
 
 class _PresetRow {
   final TextEditingController name;
-  double percent;
-  _PresetRow(String n, this.percent) : name = TextEditingController(text: n);
+  double percent; // % MỞ cuối (với preset ĐÓNG = phần chừa lại)
+  bool close; // true = "đóng chừa", false = "mở tới"
+  _PresetRow(String n, this.percent, {this.close = false}) : name = TextEditingController(text: n);
 }
 
 class _DoorSetupScreenState extends State<DoorSetupScreen> {
@@ -45,10 +46,14 @@ class _DoorSetupScreenState extends State<DoorSetupScreen> {
     _closeCtrl = TextEditingController(text: cfg?['close_s']?.toString() ?? '');
     final presets = doorPresetsOf(widget.device);
     if (cfg == null) {
-      // Gợi ý ban đầu: mở nửa, và "đóng gần hết" chừa khe cho ánh sáng.
-      _presets.addAll([_PresetRow('Mở nửa', 50), _PresetRow('Hé sáng', 10)]);
+      // Gợi ý ban đầu: mở nửa, hé khe ánh sáng, và đóng xuống chừa khe.
+      _presets.addAll([
+        _PresetRow('Mở nửa', 50),
+        _PresetRow('Hé sáng', 10),
+        _PresetRow('Đóng chừa', 20, close: true),
+      ]);
     } else {
-      _presets.addAll(presets.map((p) => _PresetRow(p.name, p.percent.toDouble())));
+      _presets.addAll(presets.map((p) => _PresetRow(p.name, p.percent.toDouble(), close: p.close)));
     }
   }
 
@@ -114,7 +119,8 @@ class _DoorSetupScreenState extends State<DoorSetupScreen> {
     }
     final presets = [
       for (final p in _presets)
-        if (p.name.text.trim().isNotEmpty) {'name': p.name.text.trim(), 'percent': p.percent.round()},
+        if (p.name.text.trim().isNotEmpty)
+          {'name': p.name.text.trim(), 'percent': p.percent.round(), 'dir': p.close ? 'close' : 'open'},
     ];
     final cfg = {'open_s': open, 'close_s': close, 'presets': presets};
     setState(() => _busy = true);
@@ -183,12 +189,14 @@ class _DoorSetupScreenState extends State<DoorSetupScreen> {
           const SizedBox(height: 8),
           _measureTile('close', 'Thời gian ĐÓNG hết', _closeCtrl),
           const SizedBox(height: 24),
-          Text('2. Các mức mở (% MỞ: 0 = đóng hết, 100 = mở hết)',
+          Text('2. Các mức mở / đóng (% MỞ: 0 = đóng hết, 100 = mở hết)',
               style: TextStyle(color: p.textMain, fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
           Text(
-            'Ví dụ "Hé sáng" 10% = đóng gần hết, chừa khe cho ánh sáng. Vị trí là ước lượng theo thời gian '
-            '(cửa không có cảm biến) — lệch thì chỉnh % hoặc đo lại.',
+            'MỞ tới X%: cửa chạy lên rồi dừng (vd "Mở nửa" 50%). ĐÓNG chừa X%: cửa chạy xuống, chừa lại X% '
+            '(vd "Đóng chừa" 20%). Khi không biết cửa đang ở đâu, mức MỞ sẽ đóng hết trước rồi mở lên; '
+            'mức ĐÓNG sẽ mở hết trước rồi đóng xuống. Vị trí là ước lượng theo thời gian (cửa không có '
+            'cảm biến) — lệch thì chỉnh % hoặc đo lại.',
             style: hint,
           ),
           for (final (i, row) in _presets.indexed)
@@ -207,10 +215,29 @@ class _DoorSetupScreenState extends State<DoorSetupScreen> {
                         decoration: const InputDecoration(labelText: 'Tên', counterText: ''),
                       ),
                     ),
-                    Text('${row.percent.round()}%', style: TextStyle(color: p.primary, fontWeight: FontWeight.bold)),
                     IconButton(
                       icon: const Icon(Icons.delete_outline),
                       onPressed: () => setState(() => _presets.removeAt(i).name.dispose()),
+                    ),
+                  ]),
+                  Row(children: [
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: false, icon: Icon(Icons.arrow_upward, size: 16), label: Text('Mở')),
+                        ButtonSegment(value: true, icon: Icon(Icons.arrow_downward, size: 16), label: Text('Đóng')),
+                      ],
+                      selected: {row.close},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (s) => setState(() => row.close = s.first),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        row.close
+                            ? 'Chừa ${row.percent.round()}% (đóng ${100 - row.percent.round()}%)'
+                            : 'Mở tới ${row.percent.round()}%',
+                        style: TextStyle(color: p.primary, fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ]),
                   Slider(
@@ -229,7 +256,7 @@ class _DoorSetupScreenState extends State<DoorSetupScreen> {
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
                 icon: const Icon(Icons.add),
-                label: const Text('Thêm mức mở'),
+                label: const Text('Thêm mức'),
                 onPressed: () => setState(() => _presets.add(_PresetRow('Mức mới', 30))),
               ),
             ),

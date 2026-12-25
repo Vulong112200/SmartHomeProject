@@ -15,8 +15,9 @@ from app.models.device import device_kind
 # Máy cho ăn chỉ nhận số phần (giới hạn 10 cho an toàn; UI dùng 1-3).
 _ALLOWED = {
     "purifier": {"on": True, "off": True, "modes": {"1", "2", "3", "auto", "sleep"}},
-    # "1".."99" = chạy tới % MỞ (cần hiệu chỉnh thời gian ở màn Hiệu chỉnh cửa).
-    "curtain": {"on": False, "off": False, "modes": {"open", "close", "stop"} | {str(n) for n in range(1, 100)}},
+    # "1".."99" = MỞ tới %, "c1".."c99" = ĐÓNG chừa % (cần hiệu chỉnh thời gian ở màn Hiệu chỉnh cửa).
+    "curtain": {"on": False, "off": False, "modes": {"open", "close", "stop"}
+                | {str(n) for n in range(1, 100)} | {f"c{n}" for n in range(1, 100)}},
     "feeder": {"on": False, "off": False, "modes": {str(n) for n in range(1, 11)}},
     "switch": {"on": True, "off": True, "modes": set()},
     None: {"on": True, "off": True, "modes": set()},  # loại chưa rõ: chỉ bật/tắt

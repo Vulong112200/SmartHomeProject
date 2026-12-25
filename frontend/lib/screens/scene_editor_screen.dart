@@ -31,7 +31,8 @@ bool _isDoorOpen(SceneAction a, List<dynamic> devices) {
   return d != null && _typeOf(d) == DeviceType.curtain && _opensDoorValue(a.actionValue);
 }
 
-bool _opensDoorValue(String? v) => v == 'open' || int.tryParse(v ?? '') != null;
+// Chạy theo % (kể cả "đóng chừa" — về mốc có thể mở hết) cũng là mở cửa.
+bool _opensDoorValue(String? v) => v == 'open' || doorPercentOf(v) != null;
 
 /// Kịch bản có hành động MỞ CỬA không (ở CẢ hai nhánh) — chạy kịch bản kiểu này cần xác nhận.
 bool sceneOpensDoor(Scene s, List<dynamic> devices) => s.allActions.any((a) => _isDoorOpen(a, devices));

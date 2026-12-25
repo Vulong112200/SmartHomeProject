@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import time
 from tuya_connector import TuyaOpenAPI
 from .base_connector import DeviceConnector
@@ -53,16 +54,18 @@ def _tuya_error(response) -> str:
     return f"Tuya {response.get('code', '?')}: {response.get('msg', 'không rõ')}"
 
 
-def plan_door_moves(current: Optional[int], target: int, open_s: float, close_s: float):
+def plan_door_moves(current: Optional[int], target: int, open_s: float, close_s: float,
+                    direction: str = "open"):
     """
     Chuỗi bước [(lệnh, giây chờ sau lệnh)] đưa cửa từ `current` (% MỞ; None =
-    không biết) tới `target` (1-99). Không biết vị trí -> về đầu mút gần target
-    trước rồi mới đi. Bước cuối luôn là 'stop'.
+    không biết) tới `target` (1-99). Không biết vị trí -> về đầu mút NGƯỢC chiều
+    preset trước: preset MỞ đóng hết rồi mở lên (không bao giờ mở quá mức),
+    preset ĐÓNG ("đóng chừa") mở hết rồi đóng xuống. Bước cuối luôn là 'stop'.
     # ponytail: tuyến tính theo thời gian; trục cuốn không đều thì chỉnh % preset
     """
     moves = []
     if current is None:
-        if target >= 50:
+        if direction == "close":
             moves.append(("open", open_s + _HOMING_EXTRA_SECONDS))
             current = 100
         else:
@@ -357,27 +360,30 @@ class TuyaConnector(DeviceConnector):
         if task and not task.done():
             task.cancel()  # không thì 'stop' trễ của nó sẽ chặn lệnh mới
 
-    async def _known_position(self, device_id: str) -> Optional[int]:
-        """Vị trí đáng tin để đi thẳng: đầu mút (lệnh cuối đã chạy xong) hoặc % backend đặt."""
+    async def _known_position(self, device_id: str, travel_s: float = 0) -> Optional[int]:
+        """Vị trí đáng tin để đi thẳng: đầu mút (lệnh cuối đã chạy xong) hoặc % backend đặt.
+        `travel_s` = hành trình đã hiệu chỉnh — cửa chậm hơn 30s chưa được coi là đã tới."""
         shadow = await self._door_shadow(device_id)
         if shadow is None:
             return None
         _, control, control_ms = shadow
-        settled = control_ms is not None and time.time() - control_ms / 1000 >= _DOOR_TRAVEL_SECONDS
+        travel = max(_DOOR_TRAVEL_SECONDS, travel_s)
+        settled = control_ms is not None and time.time() - control_ms / 1000 >= travel
         if control == "open" and settled:
             return 100
         if control == "close" and settled:
             return 0
         return self._estimated_position(device_id, control, control_ms)
 
-    async def _go_to_percent(self, device_id: str, target: int) -> bool:
+    async def _go_to_percent(self, device_id: str, target: int, direction: str = "open") -> bool:
         cfg = await _load_door_config(device_id)
         if not cfg or not cfg.get("open_s") or not cfg.get("close_s"):
             self.last_error = "Cửa chưa hiệu chỉnh thời gian mở/đóng"
             return False
-        current = await self._known_position(device_id)
-        moves = plan_door_moves(current, target, float(cfg["open_s"]), float(cfg["close_s"]))
-        print(f"[Tuya Door] Tới {target}% (đang {current}): {moves}")
+        open_s, close_s = float(cfg["open_s"]), float(cfg["close_s"])
+        current = await self._known_position(device_id, max(open_s, close_s))
+        moves = plan_door_moves(current, target, open_s, close_s, direction)
+        print(f"[Tuya Door] Tới {target}% ({direction}, đang {current}): {moves}")
         if not moves:
             return True
         # Lệnh đầu gửi ngay để trả đúng/sai cho người bấm; phần còn lại chạy nền
@@ -426,15 +432,17 @@ class TuyaConnector(DeviceConnector):
                     return False
                 return await self._send_switch(device_id, mode == "on")
 
-            # Cửa: open | close | stop | "1".."99" (% mở, cần đã hiệu chỉnh).
-            percent = int(mode) if mode.isdigit() and 1 <= int(mode) <= 99 else None
-            if mode not in ("open", "close", "stop") and percent is None:
+            # Cửa: open | close | stop | "1".."99" (MỞ tới %) | "c1".."c99" (ĐÓNG chừa %);
+            # chạy theo % cần đã hiệu chỉnh.
+            m = re.fullmatch(r"(c?)([1-9]\d?)", mode)
+            if mode not in ("open", "close", "stop") and m is None:
                 print(f"[Tuya Door] Bỏ qua mode không hợp lệ cho cửa: {mode}")
                 return False
 
             self._cancel_motion(device_id)
-            if percent is not None:
-                return await self._go_to_percent(device_id, percent)
+            if m is not None:
+                return await self._go_to_percent(device_id, int(m.group(2)),
+                                                 "close" if m.group(1) else "open")
             self._positions.pop(device_id, None)
             return await self._drive(device_id, mode)
         except Exception as e:

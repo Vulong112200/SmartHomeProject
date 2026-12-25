@@ -26,9 +26,19 @@ def test_tu_mo_het_dong_gan_het():
     assert plan_door_moves(100, 10, 20, 10) == [("close", 9), ("stop", 0)]
 
 
-def test_khong_biet_vi_tri_thi_ve_dau_mut_gan_truoc():
+def test_preset_mo_khong_biet_vi_tri_thi_dong_het_roi_mo_len():
     assert plan_door_moves(None, 30, 20, 10) == [("close", 12), ("open", 6), ("stop", 0)]
-    assert plan_door_moves(None, 80, 20, 10) == [("open", 22), ("close", 2), ("stop", 0)]
+    # "Mở 80" không bao giờ mở hết trước (trước đây target >= 50 thì mở hết rồi đóng xuống)
+    assert plan_door_moves(None, 80, 20, 10) == [("close", 12), ("open", 16), ("stop", 0)]
+
+
+def test_preset_dong_khong_biet_vi_tri_thi_mo_het_roi_dong_xuong():
+    assert plan_door_moves(None, 20, 20, 10, "close") == [("open", 22), ("close", 8), ("stop", 0)]
+
+
+def test_biet_vi_tri_thi_di_thang_ca_hai_chieu():
+    assert plan_door_moves(100, 20, 20, 10, "close") == [("close", 8), ("stop", 0)]
+    assert plan_door_moves(0, 20, 20, 10, "close") == [("open", 4), ("stop", 0)]
 
 
 def test_dung_cho_roi_thi_khong_lam_gi():
@@ -86,6 +96,41 @@ def test_chay_toi_phan_tram_tu_cua_dong(door):
     # stop interlock trước mỗi open/close, rồi stop ở đích
     assert sent == ["stop", "open", "stop"]
     assert c._positions[DEV][0] == 50
+
+
+def test_dong_chua_tu_cua_mo_het(door):
+    c, sent, shadow = door
+    shadow["control"] = "open"  # mở hết từ 10 phút trước -> biết đang 100%
+    assert _run(lambda: c.set_mode(DEV, "c20")) is True
+    assert sent == ["stop", "close", "stop"]
+    assert c._positions[DEV][0] == 20
+
+
+def test_dong_chua_khong_biet_vi_tri_thi_mo_het_truoc(door):
+    c, sent, shadow = door
+    shadow["control"] = "stop"  # dừng giữa chừng, không phải backend đặt
+    assert _run(lambda: c.set_mode(DEV, "c20")) is True
+    assert sent == ["stop", "open", "stop", "close", "stop"]
+
+
+def test_cua_cham_hon_30s_chua_coi_la_toi_dau_mut(door, monkeypatch):
+    c, sent, shadow = door
+    slow = {"open_s": 90, "close_s": 90, "presets": []}
+
+    async def _cfg(_):
+        return slow
+
+    monkeypatch.setattr(tc, "_load_door_config", _cfg)
+    shadow["control"], shadow["ms"] = "close", (time.time() - 40) * 1000  # mới 40s/90s
+    _run(lambda: c.set_mode(DEV, "50"))
+    assert sent[:2] == ["stop", "close"]  # về mốc đóng trước, không coi là đang 0%
+
+
+def test_mode_phan_tram_sai_bi_tu_choi(door):
+    c, sent, _ = door
+    for bad in ("c0", "c100", "0", "100", "cc5", "c"):
+        assert _run(lambda: c.set_mode(DEV, bad)) is False
+    assert sent == []
 
 
 def test_vi_tri_uoc_luong_hien_ra_trang_thai(door):
@@ -160,8 +205,19 @@ def test_gui_lai_toi_da_3_lan(door, monkeypatch):
 def test_normalize_cho_cua_nhan_phan_tram():
     d = DeviceModel(id="d", name="Cửa cuốn", brand="tuya", category="curtain")
     assert normalize_action(d, "set_mode", "50") == ("mode", "50")
-    with pytest.raises(ValueError):
-        normalize_action(d, "set_mode", "150")
+    assert normalize_action(d, "set_mode", "C20") == ("mode", "c20")
+    for bad in ("150", "c100", "c0"):
+        with pytest.raises(ValueError):
+            normalize_action(d, "set_mode", bad)
+
+
+def test_dong_chua_la_mo_cua_voi_tu_dong_va_co_nhan_lich_su():
+    from app.services.command_log import action_label
+    from app.services.scene_automation import auto_unsafe_reason
+    d = DeviceModel(id="d", name="Cửa cuốn", brand="tuya", category="curtain")
+    assert auto_unsafe_reason(d, "mode", "c20")  # về mốc có thể MỞ HẾT
+    assert action_label(d, "mode", "c20") == "Đóng chừa 20%"
+    assert action_label(d, "mode", "50") == "Mở tới 50%"
 
 
 def test_patch_door_config(api):
@@ -171,8 +227,17 @@ def test_patch_door_config(api):
     assert r.status_code == 200
     assert r.json()["data"]["door_config"]["presets"][0]["percent"] == 50
 
+    assert "dir" not in r.json()["data"]["door_config"]["presets"][0]  # không gửi = mở (client mặc định)
+
+    close = {"door_config": {"open_s": 24, "close_s": 16,
+                             "presets": [{"name": "Đóng chừa", "percent": 20, "dir": "close"}]}}
+    r = _req(owner(), "PATCH", "/api/devices/door-a", json=close)
+    assert r.json()["data"]["door_config"]["presets"][0]["dir"] == "close"
+
     bad = {"door_config": {"open_s": 24, "close_s": 16, "presets": [{"name": "x", "percent": 100}]}}
     assert _req(owner(), "PATCH", "/api/devices/door-a", json=bad).status_code == 422
+    bad_dir = {"door_config": {"open_s": 24, "close_s": 16, "presets": [{"name": "x", "percent": 20, "dir": "up"}]}}
+    assert _req(owner(), "PATCH", "/api/devices/door-a", json=bad_dir).status_code == 422
     assert _req(api.as_user("kid1"), "PATCH", "/api/devices/door-a", json=body).status_code == 403
 
 

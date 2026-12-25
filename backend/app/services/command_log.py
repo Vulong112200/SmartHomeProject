@@ -47,6 +47,8 @@ def action_label(device, action_type: Optional[str], action_value: Optional[str]
     kind = device_kind(device) if device is not None else None
     if value in _DOOR_MODES and kind in ("curtain", None):
         return _DOOR_MODES[value]
+    if kind == "curtain" and value.removeprefix("c").isdigit():
+        return f"Đóng chừa {value[1:]}%" if value.startswith("c") else f"Mở tới {value}%"
     if kind == "feeder" and value.isdigit():
         return f"Cho ăn {value} phần"
     if kind == "purifier" and value in _PURIFIER_MODES:

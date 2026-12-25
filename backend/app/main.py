@@ -42,7 +42,7 @@ from app.services.vn_time_parser import resolve_target_days
 from app.services.device_actions import normalize_action
 from app.services import scene_condition_engine as scene_conditions
 from app.services import scene_automation
-from typing import Any
+from typing import Any, Literal
 
 # Tạm thời comment Automation Engine để tránh lỗi chưa hoàn thiện
 # from app.services.automation_engine import automation_engine, AutomationRule
@@ -259,7 +259,10 @@ async def _release(db: AsyncSession) -> None:
 # =========================================================
 class DoorPreset(BaseModel):
     name: str = Field(min_length=1, max_length=30)
-    percent: int = Field(ge=1, le=99)  # % MỞ; 0/100 đã là nút Đóng/Mở
+    percent: int = Field(ge=1, le=99)  # % MỞ cuối; 0/100 đã là nút Đóng/Mở
+    # Chiều chạy: open = "mở tới X%" (mode "X"), close = "đóng chừa X%" (mode "cX").
+    # Không gửi = open (dữ liệu/app cũ giữ nguyên nghĩa).
+    dir: Literal["open", "close"] = "open"
 
 
 class DoorConfig(BaseModel):
@@ -785,8 +788,8 @@ async def parse_voice_command(
     if scene is not None:
         devices_by_id = {d.id: d for d in devices}
         opens_door = any(
-            # Mở theo % ("1".."99") cũng là mở cửa.
-            (a.get("action_value") == "open" or str(a.get("action_value") or "").isdigit())
+            # Chạy theo % ("1".."99" / "c1".."c99") cũng là mở cửa.
+            (a.get("action_value") == "open" or str(a.get("action_value") or "").removeprefix("c").isdigit())
             and a.get("device_id") in devices_by_id
             and device_kind(devices_by_id[a["device_id"]]) == "curtain"
             # Cả hai nhánh: nhánh NGƯỢC LẠI cũng có thể là "mở cửa".
